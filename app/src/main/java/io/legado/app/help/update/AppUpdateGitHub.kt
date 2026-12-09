@@ -1,5 +1,6 @@
 package io.legado.app.help.update
 
+import android.os.Build
 import io.legado.app.constant.AppConst
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
@@ -35,15 +36,8 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             else -> AppConst.appInfo.appVariant
         }
 
-    private suspend fun getLatestRelease(variant: AppVariant): List<AppReleaseInfo> {
-        val releases = getManifestReleases(variant) ?: getApiReleases(variant)
-        return releases
-            .flatMap { it.gitReleaseToAppReleaseInfo() }
-            .sortedByDescending { it.createdAt }
-    }
-
-    private suspend fun getManifestReleases(variant: AppVariant): List<GithubRelease>? {
-        val releases = when (variant) {
+    private suspend fun getManifestReleases(variant: AppVariant): List<GithubRelease> =
+        when (variant) {
             AppVariant.OFFICIAL -> listOfNotNull(getManifestRelease(AppVariant.OFFICIAL))
             AppVariant.BETA_RELEASE -> listOfNotNull(getManifestRelease(AppVariant.BETA_RELEASE))
             AppVariant.ALL -> listOfNotNull(
@@ -52,9 +46,6 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             )
             else -> emptyList()
         }
-        val expectedCount = if (variant == AppVariant.ALL) 2 else 1
-        return releases.takeIf { it.size == expectedCount }
-    }
 
     private suspend fun getManifestRelease(variant: AppVariant): GithubRelease? {
         val channel = when (variant) {
@@ -66,6 +57,7 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             withTimeoutOrNull(manifestTimeoutMillis) {
                 val response = okHttpClient.newCallResponse {
                     url("$updateManifestBaseUrl/$channel.json")
+                    header("Cache-Control", "no-cache")
                 }
                 response.use {
                     if (!it.isSuccessful) return@withTimeoutOrNull null
@@ -166,6 +158,7 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
         val response = okHttpClient.newCallResponse {
             url(url)
             addGithubApiHeaders()
+            header("Cache-Control", "no-cache")
         }
         response.use {
             val body = it.body.text()
@@ -184,20 +177,11 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
         return Coroutine.async(scope) {
             val currentVersion = AppConst.appInfo.versionName
             val variant = checkVariant
-            val releases = getLatestRelease(variant)
-
-            val filtered = if (variant == AppVariant.ALL) {
-                releases
-            } else {
-                releases.filter { it.appVariant == variant }
-            }
-
-            val latest = filtered.firstOrNull { r ->
-                try {
-                    r.versionName.versionCompare(currentVersion) > 0
-                } catch (_: Exception) {
-                    false
-                }
+            val latest = findAppUpdate(
+                currentVersion, variant, Build.SUPPORTED_ABIS.asList(),
+                getManifestReleases(variant)
+            ) {
+                getApiReleases(variant)
             }
 
             if (latest != null) {
@@ -264,6 +248,45 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
 
     fun String.versionCompare(other: String): Int {
         return SemVer.parse(this).compareTo(SemVer.parse(other))
+    }
+}
+
+internal suspend fun findAppUpdate(
+    currentVersion: String,
+    variant: AppVariant,
+    supportedAbis: List<String>,
+    manifests: List<GithubRelease>,
+    loadApiReleases: suspend () -> List<GithubRelease>,
+): AppReleaseInfo? {
+    fun newestUpdate(releases: List<GithubRelease>): AppReleaseInfo? =
+        releases.asSequence()
+            .filter { release ->
+                when (variant) {
+                    AppVariant.ALL -> true
+                    AppVariant.OFFICIAL -> !release.isPreRelease
+                    AppVariant.BETA_RELEASE -> release.isPreRelease
+                    AppVariant.UNKNOWN -> false
+                }
+            }
+            .filter { release ->
+                with(AppUpdateGitHub) {
+                    runCatching { release.tagName.versionCompare(currentVersion) > 0 }
+                        .getOrDefault(false)
+                }
+            }
+            .flatMap { it.gitReleaseToAppReleaseInfo(supportedAbis) }
+            .maxByOrNull { it.createdAt }
+
+    val manifestUpdate = newestUpdate(manifests)
+    if (manifestUpdate != null && (variant != AppVariant.ALL || manifests.size == 2)) {
+        return manifestUpdate
+    }
+    return try {
+        newestUpdate(loadApiReleases() + manifests)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        manifestUpdate ?: throw error
     }
 }
 

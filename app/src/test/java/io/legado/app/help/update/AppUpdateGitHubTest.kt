@@ -1,11 +1,42 @@
 package io.legado.app.help.update
 
+import kotlinx.coroutines.runBlocking
 import okhttp3.Headers
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.ZoneOffset
 
 class AppUpdateGitHubTest {
+
+    @Test
+    fun `current version in manifest falls back to newer official API release`() = runBlocking {
+        val update = findAppUpdate(
+            "1.1.5", AppVariant.OFFICIAL, listOf("arm64-v8a"), listOf(release("1.1.5"))
+        ) {
+            listOf(release("1.1.6"))
+        }
+        assertEquals("1.1.6", update?.versionName)
+    }
+
+    @Test
+    fun `available official update survives missing beta manifest and API error`() = runBlocking {
+        val update = findAppUpdate(
+            "1.1.5", AppVariant.ALL, listOf("arm64-v8a"), listOf(release("1.1.6"))
+        ) {
+            error("API unavailable")
+        }
+        assertEquals("1.1.6", update?.versionName)
+    }
+
+    @Test
+    fun `compatible newer official manifest avoids GitHub API request`() = runBlocking {
+        val update = findAppUpdate(
+            "1.1.5", AppVariant.OFFICIAL, listOf("arm64-v8a"), listOf(release("1.1.6"))
+        ) {
+            throw AssertionError("Did not expect an API request")
+        }
+        assertEquals("1.1.6", update?.versionName)
+    }
 
     @Test
     fun `primary rate limit reports reset time`() {
@@ -53,5 +84,19 @@ class AppUpdateGitHubTest {
                 add(name, value)
             }
         }.build()
+    }
+
+    private fun release(version: String): GithubRelease {
+        val apk = Asset(
+            apkUrl = "https://example.com/$version.apk",
+            contentType = "application/vnd.android.package-archive",
+            createdAt = "2026-12-09T08:06:00Z",
+            downloadCount = 0,
+            id = 1,
+            name = "legado-vox-$version-arm64-v8a.apk",
+            state = "uploaded",
+            url = "https://example.com/assets/1"
+        )
+        return GithubRelease(listOf(apk), "", false, version, version, apk.createdAt)
     }
 }

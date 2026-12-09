@@ -160,15 +160,28 @@ jobs:
       - name: Release Apk Sign
         if: ${{ github.repository == 'Autsunset/legado-vox' }}
         shell: bash
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [[ -z "$SIGNING_KEY" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            if [[ "$PUBLISH" == "true" ]]; then
+              echo "::error::Release signing secrets are missing"
+              exit 1
+            fi
+            exit 0
+          fi
           mkdir -p "$GITHUB_WORKSPACE/keystore"
-          echo "${{ secrets.SIGNING_KEY }}" | base64 -d >"$GITHUB_WORKSPACE/keystore/legado-vox-release.jks"
+          printf '%s' "$SIGNING_KEY" | base64 -d >"$GITHUB_WORKSPACE/keystore/legado-vox-release.jks"
 
           cat > "$GITHUB_WORKSPACE/signing.properties" <<EOF
           RELEASE_STORE_FILE=keystore/legado-vox-release.jks
-          RELEASE_STORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS=${{ secrets.KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD
+          RELEASE_KEY_ALIAS=$KEY_ALIAS
+          RELEASE_KEY_PASSWORD=$KEY_PASSWORD
           EOF
 
       - name: Set up Gradle
@@ -219,6 +232,22 @@ jobs:
             echo "Build production not found! Check gradle logs."
             exit 1
           fi
+
+      - name: Verify APK release signatures
+        if: ${{ inputs.publish }}
+        shell: bash
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          expected=$(openssl x509 -in signing-certificate.pem -noout -fingerprint -sha256 |
+            cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          for apk in app/build/outputs/apk/${product}/${type}/*.apk; do
+            certs=$("$apksigner" verify --print-certs "$apk")
+            actual=$(sed -n 's/^.*[Ss]igner.*: certificate SHA-256 digest: //p; s/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs" | sort -u)
+            if [[ "$actual" != "$expected" || -z "$expected" ]]; then
+              echo "::error::Unexpected signing certificate in $(basename "$apk")"
+              exit 1
+            fi
+          done
 
       - name: Upload universal APK
         uses: actions/upload-artifact@v4
