@@ -198,11 +198,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             ReadBook.readAloud()
         } else {
             super.play()
-            if (readAloudSettings.streamReadAloudAudio && !hasFileSynthesisCue()) {
-                downloadAndPlayAudiosStream()
-            } else {
-                downloadAndPlayAudios()
-            }
+            startAudioPlayback()
         }
     }
 
@@ -244,7 +240,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     if (paragraphStartPos > 0 && index == nowSpeak) {
                         text = text.substring(paragraphStartPos)
                     }
-                    val routedVoice = voiceForCue(playbackQueue, index, httpTts)
+                    val routedVoice = voiceForCue(playbackQueue, index)
                     val cue = playbackQueue.cues.getOrNull(index)
                     val sourceKey = sourceKeyForCue(routedVoice, cue, httpTts)
                     val fileName = md5SpeakFileName(text, sourceKey = sourceKey)
@@ -318,7 +314,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         queue: ReadAloudPlaybackQueue, index: Int, content: String,
         chapter: TextChapter?, httpTts: HttpTTS
     ): Deferred<Boolean> {
-        val voice = voiceForCue(queue, index, httpTts)
+        val voice = voiceForCue(queue, index)
         val cue = queue.cues.getOrNull(index)
         val key = md5SpeakFileName(content, chapter, sourceKey = sourceKeyForCue(voice, cue, httpTts))
         if (hasSpeakFile(key)) return CompletableDeferred(true)
@@ -432,7 +428,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             async {
                 semaphore.acquire()
                 try {
-                    val routedVoice = voiceForCue(prepared.queue, index, httpTts)
+                    val routedVoice = voiceForCue(prepared.queue, index)
                     if (routedVoice.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
                         return@async
                     }
@@ -710,7 +706,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             async {
                 semaphore.acquire()
                 try {
-                    val routedVoice = voiceForCue(prepared.queue, index, httpTts)
+                    val routedVoice = voiceForCue(prepared.queue, index)
                     if (routedVoice.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
                         return@async
                     }
@@ -883,12 +879,16 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun Long?.orZero(): Long = this ?: 0L
 
-    private fun hasFileSynthesisCue(): Boolean = playbackQueue.cues.indices.any { index ->
-        voiceForCue(playbackQueue, index, ReadAloud.httpTTS ?: return@any false).engineType in
-            setOf(
-                ReadAloudVoice.ENGINE_SYSTEM,
-                ReadAloudVoice.ENGINE_CLOUD,
-            )
+    private fun startAudioPlayback() {
+        val queue = playbackQueue
+        val engineTypes = queue.cues.indices.asSequence().map { voiceForCue(queue, it).engineType }
+        if (readAloudSettings.streamReadAloudAudio &&
+            !needsFileSynthesis(engineTypes, ReadAloud.coordinatorDefaultEngineType)
+        ) {
+            downloadAndPlayAudiosStream()
+        } else {
+            downloadAndPlayAudios()
+        }
     }
 
     /**
@@ -927,18 +927,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun voiceForCue(
         queue: ReadAloudPlaybackQueue,
         index: Int,
-        default: HttpTTS,
     ): ReadAloudVoice {
-        val cue = queue.cues.getOrNull(index)
-            ?: return ReadAloudVoice(
-                id = "runtime-http:${default.id}",
-                engineType = ReadAloudVoice.ENGINE_HTTP,
-                engineId = default.id.toString(),
-                speakerId = "",
-                displayName = default.name,
-            )
         return SpeechVoiceRouter.route(
-            cue = cue,
+            cue = queue.cues.getOrNull(index),
             supportedEngineTypes = setOf(
                 ReadAloudVoice.ENGINE_HTTP,
                 ReadAloudVoice.ENGINE_SYSTEM,
@@ -1090,11 +1081,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         preDownloadJob?.cancel()
         exoPlayer.stop()
         speechRate = speechRatePlay + 5
-        if (readAloudSettings.streamReadAloudAudio) {
-            downloadAndPlayAudiosStream()
-        } else {
-            downloadAndPlayAudios()
-        }
+        startAudioPlayback()
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1190,11 +1177,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun deleteCurrentSpeakFile() {
-        if (readAloudSettings.streamReadAloudAudio) {
-            return
-        }
-        val mediaItem = exoPlayer.currentMediaItem ?: return
-        val filePath = mediaItem.localConfiguration!!.uri.path!!
+        val uri = exoPlayer.currentMediaItem?.localConfiguration?.uri ?: return
+        if (uri.scheme != "file") return
+        val filePath = uri.path ?: return
         File(filePath).delete()
     }
 
@@ -1209,3 +1194,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
 }
+
+internal fun needsFileSynthesis(cueEngineTypes: Sequence<String>, defaultEngineType: String): Boolean =
+    cueEngineTypes.ifEmpty { sequenceOf(defaultEngineType) }.any {
+        it == ReadAloudVoice.ENGINE_CLOUD || it == ReadAloudVoice.ENGINE_SYSTEM
+    }

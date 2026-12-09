@@ -7,6 +7,32 @@ import org.junit.Test
 class SpeechVoiceRouterTest {
 
     @Test
+    fun `missing cue uses the configured cloud voice`() {
+        val default = SpeechEngineRoute(ReadAloudVoice.ENGINE_CLOUD, "mimo-engine", "冰糖")
+        val routed = SpeechVoiceRouter.route(
+            cue = null,
+            supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP, ReadAloudVoice.ENGINE_CLOUD),
+            defaultRoute = default,
+        )
+
+        assertEquals(default.engineType, routed.voice?.engineType)
+        assertEquals(default.engineId, routed.voice?.engineId)
+        assertEquals(default.speakerId, routed.voice?.speakerId)
+        assertTrue(routed.usedFallback)
+    }
+
+    @Test
+    fun `missing cue preserves legacy HTTP runtime voice id`() {
+        val routed = SpeechVoiceRouter.route(
+            cue = null,
+            supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP),
+            defaultRoute = SpeechEngineRoute(ReadAloudVoice.ENGINE_HTTP, "42"),
+        )
+
+        assertEquals("runtime-http:42", routed.voice?.id)
+    }
+
+    @Test
     fun `uses primary voice supported by backend`() {
         val primary = voice("http-primary", ReadAloudVoice.ENGINE_HTTP)
         val routed = SpeechVoiceRouter.route(
