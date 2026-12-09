@@ -1,5 +1,8 @@
 package io.legado.app.ui.config.ai
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -44,11 +47,19 @@ fun AiModelEditRouteScreen(
         parameters = { parametersOf(providerId, modelProfileId) }
     )
 ) {
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onIntent(AiModelEditIntent.LocalNetworkPermissionResult(granted))
+    }
     AiModelEditScreen(
         state = viewModel.uiState.collectAsStateWithLifecycle().value,
         effects = viewModel.effects,
         onIntent = viewModel::onIntent,
-        onBackClick = onBackClick
+        onBackClick = onBackClick,
+        onRequestLocalNetworkPermission = {
+            permissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
     )
 }
 
@@ -58,7 +69,8 @@ fun AiModelEditScreen(
     state: AiModelEditUiState,
     effects: Flow<AiModelEditEffect>,
     onIntent: (AiModelEditIntent) -> Unit,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onRequestLocalNetworkPermission: () -> Unit,
 ) {
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -100,6 +112,7 @@ fun AiModelEditScreen(
             when (effect) {
                 is AiModelEditEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
                 AiModelEditEffect.NavigateBack -> onBackClick()
+                AiModelEditEffect.RequestLocalNetworkPermission -> onRequestLocalNetworkPermission()
             }
         }
     }

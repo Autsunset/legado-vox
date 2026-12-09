@@ -1350,6 +1350,7 @@
     <string name="notification_permission_rationale">阅读 Vox 需要通知权限，以显示听书控制和下载进度。</string>
     <string name="permission_not_required">无需申请</string>
     <string name="web_service_local_network_permission_denied">请允许访问本地网络，以便其他设备连接 Web 服务。</string>
+    <string name="local_network_permission_required">请在系统设置中允许访问本地网络，然后重试。</string>
     <string name="webdav_after_local_restore_confirm">WebDav 书源比本地新,是否恢复</string>
     <string name="c_whitelist">白名单(contentWhitelist)</string>
     <string name="c_blacklist">黑名单(contentBlacklist)</string>

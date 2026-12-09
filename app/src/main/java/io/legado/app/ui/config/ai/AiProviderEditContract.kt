@@ -87,6 +87,7 @@ sealed interface AiProviderEditIntent {
     data object TestConnection : AiProviderEditIntent
     data object SaveProvider : AiProviderEditIntent
     data object SyncModels : AiProviderEditIntent
+    data class LocalNetworkPermissionResult(val granted: Boolean) : AiProviderEditIntent
     data object DeleteProvider : AiProviderEditIntent
     data class DeleteModel(val modelProfileId: String) : AiProviderEditIntent
 }
@@ -95,4 +96,5 @@ sealed interface AiProviderEditEffect {
     data class ShowMessage(val message: String) : AiProviderEditEffect
     data object NavigateBack : AiProviderEditEffect
     data object NavigateBackAfterDelete : AiProviderEditEffect
+    data object RequestLocalNetworkPermission : AiProviderEditEffect
 }

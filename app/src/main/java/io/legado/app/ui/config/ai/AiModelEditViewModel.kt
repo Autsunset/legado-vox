@@ -2,6 +2,7 @@ package io.legado.app.ui.config.ai
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.legado.app.R
 import io.legado.app.domain.gateway.AiProfileGateway
 import io.legado.app.domain.gateway.AiTextGateway
 import io.legado.app.domain.model.AiGenerateRequest
@@ -10,6 +11,8 @@ import io.legado.app.domain.model.AiMessage
 import io.legado.app.domain.model.AiMessageRole
 import io.legado.app.domain.model.AiModelDraft
 import io.legado.app.domain.model.AiReasoningLevel
+import io.legado.app.help.LocalNetworkAccess
+import io.legado.app.help.targetsLocalNetwork
 import io.legado.app.utils.GSON
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import splitties.init.appCtx
 
 class AiModelEditViewModel(
     private val initialProviderId: String?,
@@ -93,6 +97,14 @@ class AiModelEditViewModel(
             is AiModelEditIntent.UpdateReasoningLevel -> _uiState.update { it.copy(reasoningLevel = intent.value) }
             AiModelEditIntent.Save -> save(navigateBack = true)
             AiModelEditIntent.TestConnection -> testConnection()
+            is AiModelEditIntent.LocalNetworkPermissionResult -> {
+                if (intent.granted) {
+                    testConnection()
+                } else {
+                    val message = appCtx.getString(R.string.local_network_permission_required)
+                    _effects.tryEmit(AiModelEditEffect.ShowMessage(message))
+                }
+            }
         }
     }
 
@@ -117,6 +129,13 @@ class AiModelEditViewModel(
     }
 
     private fun testConnection() {
+        val state = _uiState.value
+        if (state.isTesting) return
+        val baseUrl = state.providers.firstOrNull { it.id == state.providerId }?.baseUrl.orEmpty()
+        if (baseUrl.targetsLocalNetwork() && !LocalNetworkAccess.isGranted(appCtx)) {
+            _effects.tryEmit(AiModelEditEffect.RequestLocalNetworkPermission)
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isTesting = true) }
             runCatching {

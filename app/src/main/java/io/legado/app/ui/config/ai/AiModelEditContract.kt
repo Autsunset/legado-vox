@@ -40,9 +40,11 @@ sealed interface AiModelEditIntent {
     data class UpdateReasoningLevel(val value: AiReasoningLevel) : AiModelEditIntent
     data object Save : AiModelEditIntent
     data object TestConnection : AiModelEditIntent
+    data class LocalNetworkPermissionResult(val granted: Boolean) : AiModelEditIntent
 }
 
 sealed interface AiModelEditEffect {
     data class ShowMessage(val message: String) : AiModelEditEffect
     data object NavigateBack : AiModelEditEffect
+    data object RequestLocalNetworkPermission : AiModelEditEffect
 }

@@ -1,16 +1,13 @@
 package io.legado.app.service
 
 // ——————【新增引用】——————
-import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import io.legado.app.R
 import io.legado.app.base.BaseService
 import io.legado.app.constant.AppConst
@@ -47,16 +44,8 @@ class WebService : BaseService() {
     private val otherSettingsGateway by inject<OtherSettingsGateway>()
 
     companion object {
-        private const val LOCAL_NETWORK_PERMISSION_SDK_INT = 37
-
         var isRun = false
         var hostAddress = ""
-
-        fun hasLocalNetworkPermission(context: Context): Boolean =
-            Build.VERSION.SDK_INT < LOCAL_NETWORK_PERMISSION_SDK_INT ||
-                ContextCompat.checkSelfPermission(
-                    context, Manifest.permission.ACCESS_LOCAL_NETWORK
-                ) == PackageManager.PERMISSION_GRANTED
 
         fun start(context: Context) {
             context.startService<WebService>()

@@ -13,6 +13,8 @@ import io.legado.app.domain.model.AiProviderDraft
 import io.legado.app.domain.model.AiProviderPresets
 import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.TranslationConstants
+import io.legado.app.help.LocalNetworkAccess
+import io.legado.app.help.targetsLocalNetwork
 import io.legado.app.utils.GSON
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
@@ -48,6 +50,7 @@ class AiProviderEditViewModel(
         )
     )
     val uiState = _uiState.asStateFlow()
+    private var pendingLocalNetworkAction: AiProviderEditIntent? = null
 
     private val _effects = MutableSharedFlow<AiProviderEditEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
@@ -123,6 +126,16 @@ class AiProviderEditViewModel(
             AiProviderEditIntent.TestConnection -> testConnection()
             AiProviderEditIntent.SaveProvider -> saveProvider()
             AiProviderEditIntent.SyncModels -> syncModels()
+            is AiProviderEditIntent.LocalNetworkPermissionResult -> {
+                val pendingAction = pendingLocalNetworkAction
+                pendingLocalNetworkAction = null
+                if (intent.granted) {
+                    pendingAction?.let(::onIntent)
+                } else {
+                    val message = appCtx.getString(R.string.local_network_permission_required)
+                    _effects.tryEmit(AiProviderEditEffect.ShowMessage(message))
+                }
+            }
             AiProviderEditIntent.DeleteProvider -> deleteProvider()
             is AiProviderEditIntent.DeleteModel -> deleteModel(intent.modelProfileId)
         }
@@ -217,10 +230,12 @@ class AiProviderEditViewModel(
 
     private fun testConnection() {
         if (_uiState.value.isTesting || _uiState.value.isSaving || _uiState.value.isFetchingModels) return
+        val provider = _uiState.value.toProviderConfig()
+        if (requestLocalNetworkPermission(provider, AiProviderEditIntent.TestConnection)) return
         viewModelScope.launch {
             _uiState.update { it.copy(isTesting = true) }
             try {
-                val models = aiTextGateway.fetchModels(_uiState.value.toProviderConfig()).getOrThrow()
+                val models = aiTextGateway.fetchModels(provider).getOrThrow()
                 val count = models.size
                 val message = if (count == 0) {
                     appCtx.getString(R.string.ai_test_success_no_models)
@@ -241,6 +256,9 @@ class AiProviderEditViewModel(
     }
 
     private fun syncModels() {
+        if (_uiState.value.isTesting || _uiState.value.isSaving || _uiState.value.isFetchingModels) return
+        val provider = _uiState.value.toProviderConfig()
+        if (requestLocalNetworkPermission(provider, AiProviderEditIntent.SyncModels)) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, isFetchingModels = true) }
             runCatching {
@@ -265,6 +283,18 @@ class AiProviderEditViewModel(
             }
             _uiState.update { it.copy(isSaving = false, isFetchingModels = false) }
         }
+    }
+
+    private fun requestLocalNetworkPermission(
+        provider: AiProviderConfig,
+        action: AiProviderEditIntent,
+    ): Boolean {
+        val modelsAddress = if (provider.modelsPath != null) provider.baseUrl
+        else provider.modelsUrl ?: provider.baseUrl
+        if (!modelsAddress.targetsLocalNetwork() || LocalNetworkAccess.isGranted(appCtx)) return false
+        pendingLocalNetworkAction = action
+        _effects.tryEmit(AiProviderEditEffect.RequestLocalNetworkPermission)
+        return true
     }
 
     private fun deleteProvider() {

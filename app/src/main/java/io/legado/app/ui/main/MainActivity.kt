@@ -28,8 +28,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -43,9 +45,11 @@ import io.legado.app.constant.AppConst.appInfo
 import io.legado.app.domain.gateway.BackupSettingsGateway
 import io.legado.app.domain.gateway.MangaSettingsGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
+import io.legado.app.help.LocalNetworkAccess
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.http.LocalNetworkBlockedNotifier
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.update.AppUpdateGitHub
 import io.legado.app.lib.dialogs.alert
@@ -81,6 +85,7 @@ import kotlin.coroutines.suspendCoroutine
 open class MainActivity : BaseComposeActivity() {
 
     companion object {
+        private const val KEY_WEB_SERVICE_PERMISSION_PENDING = "webServicePermissionPending"
         private const val KEY_RESTORE_READ_ROUTE = "restoreReadRoute"
         private const val KEY_RESTORE_READ_BOOK_URL = "restoreReadBookUrl"
         private const val KEY_RESTORE_READ_ALOUD = "restoreReadAloud"
@@ -254,14 +259,22 @@ open class MainActivity : BaseComposeActivity() {
     private val mangaSettingsGateway by inject<MangaSettingsGateway>()
     private val backupSettingsGateway by inject<BackupSettingsGateway>()
     private val routeEvents = Channel<NavKey>(capacity = Channel.BUFFERED)
-    private val localNetworkPermissionLauncher = registerForActivityResult(
+    private var webServicePermissionPending = false
+    private val webServicePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        webServicePermissionPending = false
+        LocalNetworkBlockedNotifier.consumePermissionRequest()
         if (granted) {
             WebService.startForeground(this)
         } else {
             toastOnUi(R.string.web_service_local_network_permission_denied)
         }
+    }
+    private val outboundLocalNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) toastOnUi(R.string.local_network_permission_required)
     }
     private var shouldApplyDefaultToRead = true
     private var restoredReadBookRoute: MainRouteReadBook? = null
@@ -274,6 +287,8 @@ open class MainActivity : BaseComposeActivity() {
         installSplashScreen()
         shouldApplyDefaultToRead = savedInstanceState == null
         restoredReadBookRoute = savedInstanceState?.restoreReadBookRoute()
+        webServicePermissionPending =
+            savedInstanceState?.getBoolean(KEY_WEB_SERVICE_PERMISSION_PENDING) == true
         super.onCreate(savedInstanceState)
 
         if (checkStartupRoute()) return
@@ -287,6 +302,21 @@ open class MainActivity : BaseComposeActivity() {
             (savedInstanceState == null && otherSettingsGateway.currentSettings.webServiceAutoStart)
         ) {
             startWebServiceWithLocalNetworkPermission()
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                LocalNetworkBlockedNotifier.permissionNeeded.collect { needed ->
+                    if (needed && !webServicePermissionPending &&
+                        LocalNetworkBlockedNotifier.consumePermissionRequest() &&
+                        !LocalNetworkAccess.isGranted(this@MainActivity)
+                    ) {
+                        outboundLocalNetworkPermissionLauncher.launch(
+                            Manifest.permission.ACCESS_LOCAL_NETWORK
+                        )
+                    }
+                }
+            }
         }
 
         lifecycleScope.launch {
@@ -321,10 +351,11 @@ open class MainActivity : BaseComposeActivity() {
 
     private fun startWebServiceWithLocalNetworkPermission() {
         if (WebService.isRun) return
-        if (WebService.hasLocalNetworkPermission(this)) {
+        if (LocalNetworkAccess.isGranted(this)) {
             WebService.startForeground(this)
-        } else {
-            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else if (!webServicePermissionPending) {
+            webServicePermissionPending = true
+            webServicePermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
     }
 
@@ -580,6 +611,7 @@ open class MainActivity : BaseComposeActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_WEB_SERVICE_PERMISSION_PENDING, webServicePermissionPending)
         if (otherSettingsGateway.currentSettings.autoRefresh) {
             outState.putBoolean("isAutoRefreshedBook", true)
         }
