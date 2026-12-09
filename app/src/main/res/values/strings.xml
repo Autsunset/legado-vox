@@ -1404,6 +1404,7 @@
     <string name="update_book_fail">Update failed</string>
     <string name="notification_permission_rationale">Legado Vox uses notifications for audiobook controls and download progress.</string>
     <string name="permission_not_required">Permission not required</string>
+    <string name="web_service_local_network_permission_denied">Allow local network access to use the Web service from other devices.</string>
     <string name="webdav_after_local_restore_confirm">The WebDAV book source is newer than the local one. Do you want to restore it?</string>
     <string name="c_whitelist">Whitelist (contentWhitelist)</string>
     <string name="c_blacklist">Blacklist (contentBlacklist)</string>

@@ -37,9 +37,12 @@ sealed class PrefClickEvent {
 
 sealed interface MyIntent {
     data object ToggleWebService : MyIntent
+    data object StartWebService : MyIntent
 }
 
-sealed interface MyEffect
+sealed interface MyEffect {
+    data object RequestLocalNetworkPermission : MyEffect
+}
 
 class MyViewModel(
     application: Application
@@ -72,15 +75,17 @@ class MyViewModel(
     fun onIntent(intent: MyIntent) {
         when (intent) {
             MyIntent.ToggleWebService -> {
-                val currentIsRun = _uiState.value.isWebServiceRun
-
-                if (!currentIsRun) {
-                    WebService.start(context)
-                } else {
+                if (_uiState.value.isWebServiceRun) {
                     WebService.stop(context)
                     _uiState.update { it.copy(isWebServiceRun = false, webServiceAddress = "") }
+                } else if (WebService.hasLocalNetworkPermission(context)) {
+                    WebService.start(context)
+                } else {
+                    _effects.tryEmit(MyEffect.RequestLocalNetworkPermission)
                 }
-
+            }
+            MyIntent.StartWebService -> {
+                if (!WebService.isRun) WebService.start(context)
             }
         }
     }

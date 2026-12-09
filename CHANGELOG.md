@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.6
+
+- Request Android 17 local network permission when starting the Web service so other devices can connect.
+
 ## 1.1.5
 
 - Send Cantonese styles as MiMo dialect tags instead of plain instructions.

@@ -1,5 +1,6 @@
 package io.legado.app.ui.main
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -9,6 +10,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -59,6 +61,7 @@ import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
+import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers.IO
@@ -251,6 +254,15 @@ open class MainActivity : BaseComposeActivity() {
     private val mangaSettingsGateway by inject<MangaSettingsGateway>()
     private val backupSettingsGateway by inject<BackupSettingsGateway>()
     private val routeEvents = Channel<NavKey>(capacity = Channel.BUFFERED)
+    private val localNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            WebService.startForeground(this)
+        } else {
+            toastOnUi(R.string.web_service_local_network_permission_denied)
+        }
+    }
     private var shouldApplyDefaultToRead = true
     private var restoredReadBookRoute: MainRouteReadBook? = null
     private var latestBackStack: List<NavKey> = emptyList()
@@ -269,9 +281,12 @@ open class MainActivity : BaseComposeActivity() {
             otherSettingsGateway.currentSettings.autoCheckUpdateOnStart
         )
 
-        // 智能自启：如果上次是手动开启状态（web_service_auto 为 true），则自启
-        if (otherSettingsGateway.currentSettings.webServiceAutoStart) {
-            WebService.startForeground(this)
+        val startFromTile = intent.getBooleanExtra(MainIntent.EXTRA_WEB_SERVICE_LOCAL_NETWORK, false)
+        intent.removeExtra(MainIntent.EXTRA_WEB_SERVICE_LOCAL_NETWORK)
+        if (startFromTile ||
+            (savedInstanceState == null && otherSettingsGateway.currentSettings.webServiceAutoStart)
+        ) {
+            startWebServiceWithLocalNetworkPermission()
         }
 
         lifecycleScope.launch {
@@ -294,9 +309,23 @@ open class MainActivity : BaseComposeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val startFromTile = intent.getBooleanExtra(MainIntent.EXTRA_WEB_SERVICE_LOCAL_NETWORK, false)
+        intent.removeExtra(MainIntent.EXTRA_WEB_SERVICE_LOCAL_NETWORK)
         setIntent(intent)
+        if (startFromTile) {
+            startWebServiceWithLocalNetworkPermission()
+        }
         if (!intent.hasExplicitStartRoute()) return
         routeEvents.trySend(MainNavigator.resolveStartRoute(intent))
+    }
+
+    private fun startWebServiceWithLocalNetworkPermission() {
+        if (WebService.isRun) return
+        if (WebService.hasLocalNetworkPermission(this)) {
+            WebService.startForeground(this)
+        } else {
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
     }
 
     @OptIn(ExperimentalSharedTransitionApi::class)

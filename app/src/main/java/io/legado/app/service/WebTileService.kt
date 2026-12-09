@@ -2,6 +2,7 @@ package io.legado.app.service
 
 import android.app.Dialog
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
@@ -10,6 +11,7 @@ import android.view.WindowManager.BadTokenException
 import androidx.annotation.RequiresApi
 import io.legado.app.R
 import io.legado.app.constant.IntentAction
+import io.legado.app.ui.main.MainIntent
 import io.legado.app.utils.printOnDebug
 
 
@@ -56,6 +58,17 @@ class WebTileService : TileService() {
             WebService.stop(this)
         } else {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                if (!WebService.hasLocalNetworkPermission(this)) {
+                    startActivityAndCollapse(
+                        PendingIntent.getActivity(
+                            this,
+                            0,
+                            MainIntent.createWebServiceLocalNetworkIntent(this),
+                            PendingIntent.FLAG_IMMUTABLE
+                        )
+                    )
+                    return
+                }
                 val dialog = Dialog(this, R.style.AppTheme_Transparent)
                 dialog.setOnShowListener {
                     try {
