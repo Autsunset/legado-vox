@@ -1,59 +1,49 @@
 {
-  "tag_name": "1.1.5",
-  "name": "阅读 Vox 1.1.5 · 修复 MiMo 粤语朗读",
-  "body": "## MiMo 粤语朗读修复\n\n- 「粤语／粵語」现在按 `(粤语)` 方言标签发送，不再作为普通提示词。\n- 自动情绪仍可使用，但不会覆盖已选择的粤语风格；旧的方言合成缓存不会继续复用。\n- 可用「你今日想食啲咩呀？」试听。风格控制不会把普通话文本翻译成粤语口语。\n\n## 验证与安装\n\n- 35 项朗读合成相关回归测试通过；未在新加坡 Token Plan 实际试听。\n- 正式版经过 R8 压缩，已验证三个 APK 的发行签名、包名和版本码 `10011`。从 1.1.4 升级可直接覆盖安装，建议升级前备份。\n- 64 位 ARM 设备选 `arm64-v8a`，32 位 ARM 设备选 `armeabi-v7a`，不确定架构时选 `universal`。\n- `SHA256SUMS.txt` 可校验下载文件；`mapping.txt.gz` 用于还原崩溃堆栈。\n",
+  "tag_name": "1.1.6",
+  "name": "Release 1.1.6",
+  "body": "### 更新内容\n\n* fix(web): request Android 17 local network permission\n* chore(release): prepare 1.1.5\n* fix(readaloud): preserve MiMo Cantonese dialect\n* fix(readaloud): recognize short replies and release 1.1.4\n* fix(readaloud): prevent MiMo context from leaking into speech\n* feat(ui): refresh reading icon and unify read-aloud settings",
   "prerelease": false,
-  "created_at": "2026-11-21T20:03:52Z",
+  "created_at": "2026-12-09T07:47:27Z",
   "assets": [
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.5/legado-vox-1.1.5-arm64-v8a.apk",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/legado-vox-1.1.6-arm64-v8a.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-11-21T20:03:58Z",
+      "created_at": "2026-12-09T08:06:32Z",
       "download_count": 0,
-      "id": 776722310,
-      "name": "legado-vox-1.1.5-arm64-v8a.apk",
+      "id": 854386368,
+      "name": "legado-vox-1.1.6-arm64-v8a.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/776722310"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386368"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.5/legado-vox-1.1.5-armeabi-v7a.apk",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/legado-vox-1.1.6-armeabi-v7a.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-11-21T20:03:58Z",
+      "created_at": "2026-12-09T08:06:32Z",
       "download_count": 0,
-      "id": 776722311,
-      "name": "legado-vox-1.1.5-armeabi-v7a.apk",
+      "id": 854386364,
+      "name": "legado-vox-1.1.6-armeabi-v7a.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/776722311"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386364"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.5/legado-vox-1.1.5-universal.apk",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/legado-vox-1.1.6.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-11-21T20:03:58Z",
+      "created_at": "2026-12-09T08:06:32Z",
       "download_count": 0,
-      "id": 776722307,
-      "name": "legado-vox-1.1.5-universal.apk",
+      "id": 854386362,
+      "name": "legado-vox-1.1.6.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/776722307"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386362"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.5/mapping.txt.gz",
-      "content_type": "application/gzip",
-      "created_at": "2026-11-21T20:03:58Z",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/mapping.txt",
+      "content_type": "text/plain",
+      "created_at": "2026-12-09T08:06:32Z",
       "download_count": 0,
-      "id": 776722297,
-      "name": "mapping.txt.gz",
+      "id": 854386365,
+      "name": "mapping.txt",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/776722297"
-    },
-    {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.5/SHA256SUMS.txt",
-      "content_type": "text/plain; charset=utf-8",
-      "created_at": "2026-11-21T20:03:58Z",
-      "download_count": 0,
-      "id": 776722309,
-      "name": "SHA256SUMS.txt",
-      "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/776722309"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386365"
     }
   ]
 }
