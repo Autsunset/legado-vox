@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.7
+
+- Keep the Web server running independently of Android's data-sync service quota.
+- Request Android 17 local network access for AI endpoints and report blocked local requests from book sources and WebDAV.
+- Fix Web reader plugin compatibility, progress updates for duplicate books, and Web service status and error responses.
+- Use the configured cloud TTS voice when the playback queue has no cues, including after changing the speech rate.
+- Revalidate update manifests and check the GitHub release API when a cached manifest offers no newer version.
+
 ## 1.1.6
 
 - Request Android 17 local network permission when starting the Web service so other devices can connect.
