@@ -1,49 +1,39 @@
 {
   "tag_name": "1.1.6",
   "name": "Release 1.1.6",
-  "body": "### 更新内容\n\n* fix(web): request Android 17 local network permission\n* chore(release): prepare 1.1.5\n* fix(readaloud): preserve MiMo Cantonese dialect\n* fix(readaloud): recognize short replies and release 1.1.4\n* fix(readaloud): prevent MiMo context from leaking into speech\n* feat(ui): refresh reading icon and unify read-aloud settings",
+  "body": "## Android 17 Web 服务修复\n\n修复系统升级到 Android 17 后，Web 服务只能在本机打开、同一局域网的其他设备无法连接的问题。\n\n三个 APK 均已使用原发行证书签名并验证。若之前下载安装失败，请重新下载本页的 APK 并覆盖安装，应用数据会随覆盖安装保留。`SHA256SUMS.txt` 可用于校验下载的文件。\n\n在「我的 → Web 服务」打开开关，并在系统提示时允许访问本地网络。然后用同一 Wi-Fi 上的另一台设备访问应用显示的地址。\n",
   "prerelease": false,
   "created_at": "2026-12-09T07:47:27Z",
   "assets": [
     {
       "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/legado-vox-1.1.6-arm64-v8a.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-12-09T08:06:32Z",
-      "download_count": 0,
-      "id": 854386368,
+      "created_at": "2026-12-09T08:46:02Z",
+      "id": 854517045,
       "name": "legado-vox-1.1.6-arm64-v8a.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386368"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854517045",
+      "download_count": 0
     },
     {
       "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/legado-vox-1.1.6-armeabi-v7a.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-12-09T08:06:32Z",
-      "download_count": 0,
-      "id": 854386364,
+      "created_at": "2026-12-09T08:40:03Z",
+      "id": 854497056,
       "name": "legado-vox-1.1.6-armeabi-v7a.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386364"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854497056",
+      "download_count": 0
     },
     {
       "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/legado-vox-1.1.6.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-12-09T08:06:32Z",
-      "download_count": 0,
-      "id": 854386362,
+      "created_at": "2026-12-09T08:48:20Z",
+      "id": 854524369,
       "name": "legado-vox-1.1.6.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386362"
-    },
-    {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.6/mapping.txt",
-      "content_type": "text/plain",
-      "created_at": "2026-12-09T08:06:32Z",
-      "download_count": 0,
-      "id": 854386365,
-      "name": "mapping.txt",
-      "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854386365"
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/854524369",
+      "download_count": 0
     }
   ]
 }
