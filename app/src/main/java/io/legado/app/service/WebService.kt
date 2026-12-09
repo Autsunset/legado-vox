@@ -101,37 +101,41 @@ class WebService : BaseService() {
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        if (foregroundStartRejected) return
         if (useWakeLock) {
             wakeLock.acquire()
             wifiLock?.acquire()
         }
         isRun = true
         upTile(true)
-        networkChangedListener.register()
         networkChangedListener.onNetworkChanged = {
-            val addressList = NetworkUtils.getLocalIPAddress()
-            notificationList.clear()
-            if (addressList.any()) {
-                notificationList.addAll(addressList.map { address ->
-                    getString(
-                        R.string.http_ip,
-                        address.hostAddress,
-                        getPort()
-                    )
-                })
-                hostAddress = notificationList.first()
-            } else {
-                hostAddress = getString(R.string.network_connection_unavailable)
-                notificationList.add(hostAddress)
+            lifecycleScope.launch {
+                val addressList = NetworkUtils.getLocalIPAddress()
+                notificationList.clear()
+                if (addressList.isNotEmpty()) {
+                    notificationList.addAll(addressList.map { address ->
+                        getString(
+                            R.string.http_ip,
+                            address.hostAddress,
+                            getPort()
+                        )
+                    })
+                    hostAddress = notificationList.first()
+                } else {
+                    hostAddress = getString(R.string.network_connection_unavailable)
+                    notificationList.add(hostAddress)
+                }
+                startForegroundNotification()
+                postEvent(EventBus.WEB_SERVICE, hostAddress)
+                FlowEventBus.post(EventBus.WEB_SERVICE, hostAddress)
             }
-            startForegroundNotification()
-            postEvent(EventBus.WEB_SERVICE, hostAddress)
-            FlowEventBus.post(EventBus.WEB_SERVICE, hostAddress)
         }
+        networkChangedListener.register()
     }
 
     @SuppressLint("WakelockTimeout")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (foregroundStartRejected) return START_NOT_STICKY
         when (intent?.action) {
             IntentAction.stop -> {
                 // ——————【修改开始】通知栏点击停止时，也记录关闭状态——————
@@ -154,12 +158,15 @@ class WebService : BaseService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (foregroundStartRejected) return
         if (useWakeLock) {
             wakeLock.release()
             wifiLock?.release()
         }
+        networkChangedListener.onNetworkChanged = null
         networkChangedListener.unRegister()
         isRun = false
+        hostAddress = ""
         ktorServer?.stop()
         postEvent(EventBus.WEB_SERVICE, "")
         FlowEventBus.post(EventBus.WEB_SERVICE, "")
@@ -228,7 +235,7 @@ class WebService : BaseService() {
             servicePendingIntent<WebService>(IntentAction.stop)
         )
         val notification = builder.build()
-        startForeground(NotificationId.WebService, notification)
+        postForegroundNotification(NotificationId.WebService, notification)
     }
 
     @SuppressLint("ObsoleteSdkInt")

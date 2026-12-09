@@ -1,5 +1,7 @@
 package io.legado.app.base
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -28,6 +30,8 @@ abstract class BaseService : LifecycleService() {
     private val simpleName = this::class.simpleName.toString()
     @Volatile
     private var isForeground = false
+    protected var foregroundStartRejected = false
+        private set
     protected open val stopOnTaskRemoved = true
 
     fun <T> execute(
@@ -43,6 +47,10 @@ abstract class BaseService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         startForegroundNotification()
+        if (foregroundStartRejected) {
+            stopSelf()
+            return
+        }
         isForeground = true
         LifecycleHelp.onServiceCreate(this)
         val localPreferencesRepository: SettingsRepository = get(SettingsRepository::class.java)
@@ -101,6 +109,20 @@ abstract class BaseService : LifecycleService() {
      */
     open fun startForegroundNotification() {
 
+    }
+
+    protected fun postForegroundNotification(id: Int, notification: Notification) {
+        if (isForeground) {
+            getSystemService(NotificationManager::class.java).notify(id, notification)
+        } else {
+            try {
+                startForeground(id, notification)
+                isForeground = true
+            } catch (error: IllegalStateException) {
+                foregroundStartRejected = true
+                LogUtils.e(simpleName, error.stackTraceToString())
+            }
+        }
     }
 
     /**
