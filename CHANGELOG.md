@@ -7,6 +7,7 @@
 - Match the installed product before choosing the best available ABI or universal update.
 - Keep preloaded audiobook chapters independent of text caching. Prepare speech concurrently in playback order and place sound effects only in their intended chunks.
 - Preserve Vox speaker rules, MiMo dialects, endpoint selection and synthesis controls alongside upstream voice management.
+- Fix an audio processor exception when speeding up or slowing down MiMo WAV speech.
 - Keep cache previews intact when parallel synthesis finishes, including quoted dialogue, line breaks and emoji.
 - Recognize fully qualified `.local` hostnames and avoid false local-network permission prompts for public IPv6 addresses.
 - Cancel stale chapter requests in the Web reader, restore progress safely after catalog changes, and avoid rewriting settings on page load.

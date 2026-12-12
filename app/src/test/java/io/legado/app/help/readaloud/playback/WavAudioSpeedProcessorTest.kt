@@ -34,6 +34,17 @@ class WavAudioSpeedProcessorTest {
     }
 
     @Test
+    fun `slower speed lengthens audio without changing the sample rate`() {
+        val bytes = wav(sampleCount = 24_000)
+
+        val result = WavAudioSpeedProcessor.process(CloudTtsAudio(bytes, "wav", 24_000), 0.75f)
+
+        assertTrue(result.bytes.size > bytes.size)
+        assertEquals(result.bytes.size - 44, littleEndianInt(result.bytes, 40))
+        assertEquals(24_000, result.sampleRate)
+    }
+
+    @Test
     fun `non pcm wav is left untouched`() {
         val bytes = wav(sampleCount = 2_400).also { it[20] = 3 }
 

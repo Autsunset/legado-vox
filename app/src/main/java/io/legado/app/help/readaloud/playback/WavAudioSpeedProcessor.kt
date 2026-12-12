@@ -59,7 +59,7 @@ internal object WavAudioSpeedProcessor {
                     C.ENCODING_PCM_16BIT,
                 )
             )
-            flush()
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
         }
         return try {
             val output = ByteArrayOutputStream((pcm.size / speed).toInt().coerceAtLeast(0))
