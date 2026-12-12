@@ -7,6 +7,7 @@ import io.legado.app.domain.model.BookGroupAssignment
 import io.legado.app.domain.model.CacheableBook
 import io.legado.app.domain.model.DeletableBook
 import io.legado.app.domain.repository.BookDomainRepository
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -73,6 +74,24 @@ class DeleteBooksUseCaseTest {
     ) : BookDomainRepository {
         val deletedChapters = mutableSetOf<String>()
         var deletedBooks = emptySet<String>()
+
+        override fun flowSeriesCovers() = flowOf(emptyMap<String, String>())
+
+        override suspend fun getSeriesNames() = emptyList<String>()
+
+        override suspend fun getMaxSeriesOrder(seriesName: String) = 0
+
+        override suspend fun assignSeries(bookUrls: List<String>, seriesName: String, startOrder: Int) = Unit
+
+        override suspend fun ensureSeries(seriesName: String) = Unit
+
+        override suspend fun setSeriesCover(seriesName: String, cover: String?) = Unit
+
+        override suspend fun renameSeries(oldName: String, newName: String) = Unit
+
+        override suspend fun dissolveSeries(seriesName: String) = Unit
+
+        override suspend fun removeBooksFromSeries(bookUrls: Set<String>) = Unit
 
         override suspend fun getCacheableBooks(bookUrls: Set<String>): List<CacheableBook> =
             emptyList()
