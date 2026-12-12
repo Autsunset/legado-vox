@@ -1,15 +1,16 @@
 package io.legado.app.ui.config.themeConfig
 
+import io.legado.app.feature.settings.search.SearchableSetting
+import io.legado.app.feature.settings.search.SearchableSettingsList
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -33,27 +33,40 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.constraintlayout.compose.ConstraintLayout
 import io.legado.app.R
+import io.legado.app.domain.model.settings.NavigationAnimationStyle
+import io.legado.app.domain.model.settings.TextAnimationLevel
 import io.legado.app.domain.model.settings.ThemeSettings
 import io.legado.app.domain.model.settings.isEyeProtectionConfigured
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.ThemeEngine
 import io.legado.app.ui.theme.ThemeResolver
@@ -63,12 +76,12 @@ import io.legado.app.ui.widget.components.FontFolderState
 import io.legado.app.ui.widget.components.FontSelectSheet
 import io.legado.app.ui.widget.components.SplicedColumnGroup
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
-import io.legado.app.ui.widget.components.button.series.MediumTonalButton
-import io.legado.app.ui.widget.components.button.series.SmallPlainButton
-import io.legado.app.ui.widget.components.card.GlassCard
+import io.legado.app.ui.widget.components.card.InfoCard
 import io.legado.app.ui.widget.components.dialog.ColorPickerSheet
 import io.legado.app.ui.widget.components.dialog.TimePickerDialog
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.icon.AppIcons
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetAction
 import io.legado.app.ui.widget.components.settingItem.ClickableSettingItem
 import io.legado.app.ui.widget.components.settingItem.DropdownListSettingItem
 import io.legado.app.ui.widget.components.settingItem.SliderSettingItem
@@ -86,11 +99,14 @@ fun ThemeConfigScreen(
     onBackClick: () -> Unit,
     onNavigateToCustomTheme: () -> Unit,
     onNavigateToThemeManage: () -> Unit,
+    useNavigationRail: Boolean = false,
 ) {
     val appShell = state.appShell
     val theme = state.theme
+    val composeEngine = ThemeResolver.resolveComposeEngine(appShell.composeEngine)
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val context = LocalContext.current
+    val resources = LocalResources.current
     fun updateTheme(transform: (ThemeSettings) -> ThemeSettings) =
         onIntent(ThemeConfigIntent.UpdateTheme(transform))
     val fontFolderState = remember(state.fontFolder) {
@@ -109,21 +125,28 @@ fun ThemeConfigScreen(
             )
         }
     ) { paddingValues ->
-        LazyColumn(
+        SearchableSettingsList(
             modifier = Modifier.fillMaxSize(),
             contentPadding = adaptiveContentPadding(
                 top = paddingValues.calculateTopPadding(),
                 bottom = 120.dp
             )
         ) {
-            item {
-                val composeEngine = appShell.composeEngine
-                val isMiuixEngine = remember(composeEngine) {
-                    ThemeResolver.isMiuixEngine(composeEngine)
-                }
+            item("theme-palette") {
+                val isMiuixEngine = composeEngine == ComposeEngine.Miuix
+                val isCouiEngine = composeEngine == ComposeEngine.Coui
+                // Miuix / COUI / Oxygen 未启用自定义主题色时配色由引擎内置方案决定，
+                // 不显示项目自绘色板预览卡，也不提供主题配色列表。
+                val useBuiltInPaletteEngine = isMiuixEngine || isCouiEngine || composeEngine == ComposeEngine.Oxygen
                 val isDarkTheme = LegadoTheme.isDark
 
-                if (!isMiuixEngine) {
+                val themeItems = stringArrayResource(R.array.themes_item)
+                val themeValues = stringArrayResource(R.array.themes_value)
+                val themes = remember(themeItems, themeValues) {
+                    themeItems.zip(themeValues).toList()
+                }
+
+                if (!useBuiltInPaletteEngine) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.fillMaxWidth()
@@ -137,584 +160,746 @@ fun ThemeConfigScreen(
                             customLightSeedColor = theme.customPrimary,
                             customNightSeedColor = theme.customNightPrimary
                         )
+
+                        if (composeEngine == ComposeEngine.Material) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            SearchableSetting("theme.theme_mode") {
+                                ThemeModeSelector(
+                                    selectedMode = appShell.themeMode,
+                                    onModeSelected = { mode ->
+                                        onIntent(ThemeConfigIntent.SetThemeMode(mode))
+                                    }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            SearchableSetting("theme.theme") {
+                                ThemeColorSelector(
+                                    context = context,
+                                    themes = themes,
+                                    selectedTheme = theme.appTheme,
+                                    isDark = isDarkTheme,
+                                    isAmoled = theme.isPureBlack,
+                                    paletteStyle = theme.paletteStyle,
+                                    customLightSeedColor = theme.customPrimary,
+                                    customNightSeedColor = theme.customNightPrimary,
+                                    onThemeSelected = {
+                                        onIntent(ThemeConfigIntent.SelectTheme(it))
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val themeItems = stringArrayResource(R.array.themes_item)
-                val themeValues = stringArrayResource(R.array.themes_value)
-                val themes = remember(themeItems, themeValues) {
-                    themeItems.zip(themeValues).toList()
-                }
-
                 AnimatedVisibility(visible = theme.showRefactorTip) {
-                    GlassCard(
-                        cornerRadius = 16.dp,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(16.dp)
-                        ) {
-                            AppText(
-                                text = "仍有部分界面未用Compose重构，这些界面会与大部分界面有较大差异。",
-                                style = LegadoTheme.typography.labelLargeEmphasized,
-                                modifier = Modifier.weight(1f)
-                            )
-                            SmallPlainButton(
-                                icon = AppIcons.Close,
-                                contentDescription = stringResource(R.string.close),
-                                onClick = {
-                                    onIntent(ThemeConfigIntent.DismissRefactorTip)
-                                }
-                            )
-                        }
-                    }
-                }
-
-
-                SplicedColumnGroup(title = stringResource(R.string.theme)) {
-                    if (isMiuixEngine) {
-                        DropdownListSettingItem(
-                            title = stringResource(R.string.theme_mode),
-                            selectedValue = appShell.themeMode,
-                            displayEntries = stringArrayResource(R.array.theme_mode),
-                            entryValues = stringArrayResource(R.array.theme_mode_v),
-                            onValueChange = { mode ->
-                                onIntent(
-                                    ThemeConfigIntent.SetThemeMode(mode)
-                                )
-                            }
-                        )
-
-                        SwitchSettingItem(
-                            title = stringResource(R.string.miuix_monet),
-                            description = stringResource(R.string.miuix_monet_summary),
-                            checked = theme.useMiuixMonet,
-                            onCheckedChange = {
-                                onIntent(ThemeConfigIntent.SetMiuixMonet(it))
-                            }
-                        )
-
-                        if (theme.useMiuixMonet) {
-                            val visibleThemes = themes.filter { (_, value) ->
-                                value != "4" || state.showEInkTheme
-                            }
-                            DropdownListSettingItem(
-                                title = stringResource(R.string.theme),
-                                selectedValue = theme.appTheme,
-                                displayEntries = visibleThemes.map { it.first }.toTypedArray(),
-                                entryValues = visibleThemes.map { it.second }.toTypedArray(),
-                                onValueChange = { value ->
-                                    onIntent(ThemeConfigIntent.SelectTheme(value))
-                                }
-                            )
-                        }
-                    } else {
-                        ThemeModeSelector(
-                            selectedMode = appShell.themeMode,
-                            onModeSelected = { mode ->
-                                onIntent(ThemeConfigIntent.SetThemeMode(mode))
-                            }
-                        )
-                    }
-
-                    if (!isMiuixEngine) {
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        val visibleThemes = themes.filter { (_, value) ->
-                            value != "4" || state.showEInkTheme
-                        }
-                        ThemeColorSelector(
-                            context = context,
-                            themes = visibleThemes,
-                            selectedTheme = theme.appTheme,
-                            isDark = isDarkTheme,
-                            isAmoled = theme.isPureBlack,
-                            paletteStyle = theme.paletteStyle,
-                            customLightSeedColor = theme.customPrimary,
-                            customNightSeedColor = theme.customNightPrimary,
-                            onThemeSelected = {
-                                onIntent(ThemeConfigIntent.SelectTheme(it))
-                            }
-                        )
-                    }
+                    InfoCard(
+                        text = stringResource(R.string.theme_refactor_tip),
+                        modifier = Modifier.padding(bottom = 16.dp),
+                        actionDescription = stringResource(R.string.close),
+                        onAction = { onIntent(ThemeConfigIntent.DismissRefactorTip) }
+                    )
                 }
 
                 SplicedColumnGroup {
-                    if (!isMiuixEngine) {
+                    SearchableSetting("theme.compose_engine") {
+                        val couiSupported = ThemeResolver.isCouiSupported()
+                        val coui = ThemeResolver.COMPOSE_ENGINE_COUI
+                        val selectedValue = if (appShell.composeEngine.equals(coui, ignoreCase = true)) {
+                            if (couiSupported) coui else "material"
+                        } else {
+                            appShell.composeEngine
+                        }
+                        val entries = stringArrayResource(R.array.composeEngine) +
+                            (if (couiSupported) "COUI" else stringResource(R.string.coui_theme_requires_android_14)) +
+                            stringResource(R.string.oxygen_ui_engine)
+                        val values = stringArrayResource(R.array.composeEngine_value) + arrayOf(coui, "oxygen")
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.compose_engine),
+                            selectedValue = selectedValue,
+                            displayEntries = entries,
+                            entryValues = values,
+                            unavailableValues = if (couiSupported) emptySet() else setOf(coui),
+                            // 切换根主题会立刻重建 composition。Mochi 的浮层挂在 DecorView 上，
+                            // 必须等它收起并摘掉再提交，否则会在测量期间移除 DecorView 子视图。
+                            commitAfterDismiss = true,
+                            onValueChange = { onIntent(ThemeConfigIntent.SetComposeEngine(it)) },
+                        )
+                    }
+                    SearchableSetting("theme.eink_global_mode") {
                         SwitchSettingItem(
-                            title = stringResource(R.string.pure_black),
-                            checked = theme.isPureBlack,
-                            onCheckedChange = { value ->
-                                updateTheme { it.copy(isPureBlack = value) }
-                            }
+                            title = stringResource(R.string.eink_global_mode_title),
+                            description = stringResource(R.string.eink_global_mode_summary),
+                            checked = appShell.eInkGlobalMode,
+                            imageVector = AppIcons.leadingOrNull(AppIcons.EInkReader),
+                            onCheckedChange = { enabled ->
+                                onIntent(ThemeConfigIntent.SetEInkGlobalMode(enabled))
+                            },
                         )
                     }
-                    ClickableSettingItem(
-                        title = stringResource(R.string.font_setting),
-                        onClick = { onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.Font)) }
-                    )
-                    if (theme.appTheme == "12" && (!isMiuixEngine || theme.useMiuixMonet)) {
-                        ClickableSettingItem(
-                            title = stringResource(R.string.custom_theme_colors),
-                            onClick = onNavigateToCustomTheme
-                        )
-                    }
-                    DropdownListSettingItem(
-                        title = stringResource(R.string.compose_engine),
-                        selectedValue = appShell.composeEngine,
-                        displayEntries = stringArrayResource(R.array.composeEngine),
-                        entryValues = stringArrayResource(R.array.composeEngine_value),
-                        onValueChange = {
-                            onIntent(
-                                ThemeConfigIntent.SetComposeEngine(it)
-                            )
-                        }
-                    )
-                    ClickableSettingItem(
-                        title = stringResource(R.string.change_icon),
-                        description = stringResource(R.string.change_icon_summary),
-                        onClick = {
-                            onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.LauncherIcon))
-                        }
-                    )
-                    SwitchSettingItem(
-                        title = stringResource(R.string.predictive_back),
-                        description = stringResource(R.string.predictive_back_summary),
-                        checked = appShell.predictiveBackEnabled,
-                        onCheckedChange = {
-                            onIntent(
-                                ThemeConfigIntent.SetPredictiveBackEnabled(it)
-                            )
-                        }
-                    )
-                    SliderSettingItem(
-                        title = stringResource(R.string.font_scale),
-                        valueLabel = {
-                            context.getString(R.string.font_scale_summary, it / 10f)
-                        },
-                        value = appShell.fontScale.toFloat(),
-                        defaultValue = 10f,
-                        valueRange = 8f..16f,
-                        steps = 7,
-                        onValueChange = { value ->
-                            onIntent(
-                                ThemeConfigIntent.SetFontScale(value.toInt())
-                            )
-                        }
-                    )
-                    ClickableSettingItem(
-                        title = stringResource(R.string.theme_pack),
-                        description = stringResource(R.string.theme_pack_s),
-                        onClick = onNavigateToThemeManage
-                    )
-                    ClickableSettingItem(
-                        title = stringResource(R.string.background_image),
-                        description = "日间/夜间背景图与背景虚化",
-                        onClick = {
-                            onIntent(
-                                ThemeConfigIntent.ShowSheet(
-                                    ThemeConfigSheet.BackgroundImage(
-                                        BackgroundImageTarget.App
-                                    )
-                                )
-                            )
-                        }
-                    )
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.main_activity)) {
-                    ClickableSettingItem(
-                        title = stringResource(R.string.main_navigation_settings),
-                        description = stringResource(R.string.main_navigation_settings_summary),
-                        onClick = {
-                            onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.MainNavigation))
-                        },
-                    )
-                    SwitchSettingItem(
-                        title = stringResource(R.string.show_status),
-                        checked = appShell.showStatusBar,
-                        onCheckedChange = {
-                            onIntent(
-                                ThemeConfigIntent.SetShowStatusBar(it)
-                            )
-                        }
-                    )
-                    //TODO:这个可以不要了，在删掉原来的设置页以后删
-                    SwitchSettingItem(
-                        title = stringResource(R.string.show_swipe_animation),
-                        checked = appShell.swipeAnimation,
-                        onCheckedChange = {
-                            onIntent(
-                                ThemeConfigIntent.SetSwipeAnimation(it)
-                            )
-                        }
-                    )
-                    ClickableSettingItem(
-                        title = stringResource(R.string.top_bottom_bar_settings),
-                        description = stringResource(R.string.top_bottom_bar_settings_summary),
-                        onClick = {
-                            onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.TopBottomBar))
-                        },
-                    )
-                    DropdownListSettingItem(
-                        title = stringResource(R.string.tabletInterface),
-                        selectedValue = appShell.tabletInterface,
-                        displayEntries = stringArrayResource(R.array.tabletInterface),
-                        entryValues = stringArrayResource(R.array.tabletInterface_value),
-                        onValueChange = {
-                            onIntent(
-                                ThemeConfigIntent.SetTabletInterface(it)
-                            )
-                        }
-                    )
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.book_info_page)) {
-                    SwitchSettingItem(
-                        title = stringResource(R.string.book_info_follow_cover_color),
-                        description = stringResource(R.string.book_info_follow_cover_color_summary),
-                        checked = theme.bookInfoFollowCoverColor,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(bookInfoFollowCoverColor = value) }
-                        }
-                    )
-                    DropdownListSettingItem(
-                        title = stringResource(R.string.book_info_network_cover_background),
-                        selectedValue = theme.bookInfoNetworkCoverBackground,
-                        displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
-                        entryValues = stringArrayResource(R.array.book_info_background_blur_values),
-                        onValueChange = { value ->
-                            updateTheme { it.copy(bookInfoNetworkCoverBackground = value) }
-                        }
-                    )
-                    DropdownListSettingItem(
-                        title = stringResource(R.string.book_info_default_cover_background),
-                        selectedValue = theme.bookInfoDefaultCoverBackground,
-                        displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
-                        entryValues = stringArrayResource(R.array.book_info_background_blur_values),
-                        onValueChange = { value ->
-                            updateTheme { it.copy(bookInfoDefaultCoverBackground = value) }
-                        }
-                    )
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.eye_protection)) {
-                    SwitchSettingItem(
-                        title = stringResource(R.string.eye_protection_enabled),
-                        description = stringResource(R.string.eye_protection_enabled_summary),
-                        checked = theme.eyeProtectionEnabled,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(eyeProtectionEnabled = value) }
-                        }
-                    )
-
-                    SwitchSettingItem(
-                        title = stringResource(R.string.eye_protection_auto_night),
-                        description = stringResource(R.string.eye_protection_auto_night_summary),
-                        checked = theme.eyeProtectionAutoNight,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(eyeProtectionAutoNight = value) }
-                        }
-                    )
-
-                    AnimatedVisibility(visible = theme.isEyeProtectionConfigured) {
-                        Column {
-                            SliderSettingItem(
-                                title = stringResource(R.string.color_temperature),
-                                description = stringResource(
-                                    R.string.color_temperature_summary,
-                                    theme.colorTemperature
-                                ),
-                                value = theme.colorTemperature.toFloat(),
-                                defaultValue = 50f,
-                                valueRange = 0f..100f,
-                                onValueChange = { value ->
-                                    updateTheme { it.copy(colorTemperature = value.toInt()) }
-                                }
-                            )
-
+                    if (isMiuixEngine) {
+                        SearchableSetting("theme.hyper_os4_components") {
                             SwitchSettingItem(
-                                title = stringResource(R.string.eye_protection_schedule),
-                                description = stringResource(R.string.eye_protection_schedule_summary),
-                                checked = theme.eyeProtectionSchedule,
-                                onCheckedChange = { value ->
-                                    updateTheme { it.copy(eyeProtectionSchedule = value) }
+                                title = stringResource(R.string.hyper_os4_components),
+                                description = stringResource(R.string.hyper_os4_components_summary),
+                                // 没有模糊就没有这套外观：不支持时既不能打开，也不显示为已开启。
+                                checked = theme.useHyperOs4Components && ThemeResolver.isBlurSupported(),
+                                enabled = ThemeResolver.isBlurSupported(),
+                                onCheckedChange = { enabled ->
+                                    updateTheme {
+                                        it.copy(
+                                            useHyperOs4Components = enabled,
+                                            miuixTopBarLiquidGlass = enabled,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (composeEngine != ComposeEngine.Material) {
+                        SearchableSetting("theme.theme_mode") {
+                            DropdownListSettingItem(
+                                title = stringResource(R.string.theme_mode),
+                                selectedValue = appShell.themeMode,
+                                displayEntries = stringArrayResource(R.array.theme_mode),
+                                entryValues = stringArrayResource(R.array.theme_mode_v),
+                                onValueChange = { mode ->
+                                    onIntent(
+                                        ThemeConfigIntent.SetThemeMode(mode)
+                                    )
                                 }
                             )
+                        }
 
-                            AnimatedVisibility(visible = theme.eyeProtectionSchedule) {
-                                Column {
-                                    ClickableSettingItem(
-                                        title = stringResource(R.string.eye_protection_start_time),
-                                        option = theme.eyeProtectionStartTime,
-                                        onClick = {
-                                            onIntent(
-                                                ThemeConfigIntent.RequestTimePicker(
-                                                    ThemeTimeField.EyeProtectionStart,
-                                                    theme.eyeProtectionStartTime,
-                                                )
-                                            )
-                                        }
-                                    )
-                                    ClickableSettingItem(
-                                        title = stringResource(R.string.eye_protection_end_time),
-                                        option = theme.eyeProtectionEndTime,
-                                        onClick = {
-                                            onIntent(
-                                                ThemeConfigIntent.RequestTimePicker(
-                                                    ThemeTimeField.EyeProtectionEnd,
-                                                    theme.eyeProtectionEndTime,
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
+                        // Miuix / COUI / Oxygen 都提供「自定义主题色」：关闭时配色由引擎内置方案决定。
+                        if (useBuiltInPaletteEngine) {
+                            SearchableSetting("theme.miuix_monet") {
+                                SwitchSettingItem(
+                                    title = stringResource(R.string.miuix_monet),
+                                    description = stringResource(R.string.miuix_monet_summary),
+                                    checked = theme.useMiuixMonet,
+                                    onCheckedChange = {
+                                        onIntent(ThemeConfigIntent.SetMiuixMonet(it))
+                                    }
+                                )
+                            }
+                        }
+
+                        // 未启用自定义主题色时内置配色引擎不提供主题选择；开启后走统一 14 项。
+                        // 首项（appTheme == "0"）恒为「动态取色」：COUI 开启自定义主题色后
+                        // 也真正走系统动态取色，不再替换成引擎内置预设的别名。
+                        if (!useBuiltInPaletteEngine || theme.useMiuixMonet) {
+                            SearchableSetting("theme.theme") {
+                                DropdownListSettingItem(
+                                    title = stringResource(R.string.theme),
+                                    selectedValue = theme.appTheme,
+                                    displayEntries = themes.map { it.first }.toTypedArray(),
+                                    entryValues = themes.map { it.second }.toTypedArray(),
+                                    onValueChange = { value ->
+                                        onIntent(ThemeConfigIntent.SelectTheme(value))
+                                    }
+                                )
                             }
                         }
                     }
-                }
-
-                SplicedColumnGroup(title = stringResource(R.string.blur_effects)) {
-                    SwitchSettingItem(
-                        title = stringResource(R.string.is_blur_enable),
-                        checked = theme.enableBlur,
-                        onCheckedChange = { onIntent(ThemeConfigIntent.SetBlurEnabled(it)) }
-                    )
-                    AnimatedVisibility(visible = theme.enableBlur) {
-                        SwitchSettingItem(
-                            title = stringResource(R.string.is_blur_progressive_enable),
-                            checked = theme.enableProgressiveBlur,
-                            onCheckedChange = { value ->
-                                updateTheme { it.copy(enableProgressiveBlur = value) }
+                    if (theme.appTheme == "12" && (!useBuiltInPaletteEngine || theme.useMiuixMonet)) {
+                        SearchableSetting("theme.custom_theme_colors") {
+                            ClickableSettingItem(
+                                title = stringResource(R.string.custom_theme_colors),
+                                onClick = onNavigateToCustomTheme
+                            )
+                        }
+                    }
+                    if (!isMiuixEngine) {
+                        SearchableSetting("theme.pure_black") {
+                            SwitchSettingItem(
+                                title = stringResource(R.string.pure_black),
+                                checked = theme.isPureBlack,
+                                onCheckedChange = { value ->
+                                    updateTheme { it.copy(isPureBlack = value) }
+                                }
+                            )
+                        }
+                    }
+                    SearchableSetting("theme.theme_pack") {
+                        ClickableSettingItem(
+                            title = stringResource(R.string.theme_pack),
+                            description = stringResource(R.string.theme_pack_s),
+                            onClick = onNavigateToThemeManage
+                        )
+                    }
+                    SearchableSetting("theme.change_icon") {
+                        ClickableSettingItem(
+                            title = stringResource(R.string.change_icon),
+                            description = stringResource(R.string.change_icon_summary),
+                            onClick = {
+                                onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.LauncherIcon))
                             }
                         )
                     }
                 }
-
             }
 
-            // Container settings
-            item {
-                SplicedColumnGroup(title = stringResource(R.string.theme_manage_section_container)) {
-                    SwitchSettingItem(
-                        title = "容器背景图",
-                        description = "大容器和项目分别使用独立的日间/夜间图片",
-                        checked = theme.enableContainerBackgroundImage,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(enableContainerBackgroundImage = value) }
-                        }
+            item("theme-fonts-background") {
+                SplicedColumnGroup(title = stringResource(R.string.theme_fonts_and_background)) {
+                    SearchableSetting("theme.font_setting") {
+                        ClickableSettingItem(
+                            title = stringResource(R.string.font_setting),
+                            onClick = { onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.Font)) }
+                        )
+                    }
+                    SearchableSetting("theme.font_scale") {
+                        SliderSettingItem(
+                            title = stringResource(R.string.font_scale),
+                            valueLabel = {
+                                resources.getString(R.string.font_scale_summary, it / 10f)
+                            },
+                            value = appShell.fontScale.toFloat(),
+                            defaultValue = 10f,
+                            valueRange = 8f..16f,
+                            steps = 7,
+                            onValueChange = { value ->
+                                onIntent(
+                                    ThemeConfigIntent.SetFontScale(value.toInt())
+                                )
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.background_image") {
+                        ClickableSettingItem(
+                            title = stringResource(R.string.background_image),
+                            description = stringResource(R.string.theme_app_background_summary),
+                            onClick = {
+                                onIntent(
+                                    ThemeConfigIntent.ShowSheet(
+                                        ThemeConfigSheet.BackgroundImage(
+                                            BackgroundImageTarget.App
+                                        )
+                                    )
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            item("theme-top-bar") {
+                if (composeEngine != ComposeEngine.Miuix ||
+                    (ThemeResolver.isBlurSupported() && !theme.useHyperOs4Components)
+                ) {
+                    SplicedColumnGroup(title = stringResource(R.string.theme_top_bar_group)) {
+                        TopBarSettingsSection(theme = theme, onIntent = onIntent)
+                    }
+                }
+            }
+
+            item("theme-home-navigation") {
+                SplicedColumnGroup(title = stringResource(R.string.main_navigation_settings)) {
+                    MainNavigationSettingsSection(
+                        settings = appShell,
+                        onSetDefault = { onIntent(ThemeConfigIntent.SetDefaultHomePage(it)) },
+                        onSetLabelVisibilityMode = {
+                            onIntent(ThemeConfigIntent.SetLabelVisibilityMode(it))
+                        },
+                        onOpenNavIcons = {
+                            onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.NavIcons))
+                        },
+                        onOpenNavigationOrder = {
+                            onIntent(ThemeConfigIntent.ShowSheet(ThemeConfigSheet.NavigationOrder))
+                        },
+                        navigationLayout = { appearance ->
+                            BottomBarSettingsSection(
+                                appShell = appShell,
+                                theme = theme,
+                                useNavigationRail = useNavigationRail,
+                                onIntent = onIntent,
+                                navigationAppearance = appearance,
+                            )
+                        },
                     )
+                }
+            }
+
+            item("theme-layout-motion") {
+                SplicedColumnGroup(title = stringResource(R.string.theme_layout_and_motion)) {
+                    SearchableSetting("theme.show_status") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.show_status),
+                            checked = appShell.showStatusBar,
+                            onCheckedChange = {
+                                onIntent(
+                                    ThemeConfigIntent.SetShowStatusBar(it)
+                                )
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.tabletInterface") {
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.tabletInterface),
+                            selectedValue = appShell.tabletInterface,
+                            displayEntries = stringArrayResource(R.array.tabletInterface),
+                            entryValues = stringArrayResource(R.array.tabletInterface_value),
+                            onValueChange = {
+                                onIntent(
+                                    ThemeConfigIntent.SetTabletInterface(it)
+                                )
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.multi_pane_layout") {
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.multi_pane_layout),
+                            selectedValue = appShell.multiPaneMode,
+                            displayEntries = stringArrayResource(R.array.multi_pane_layout_entries),
+                            entryValues = stringArrayResource(R.array.multi_pane_layout_values),
+                            onValueChange = { onIntent(ThemeConfigIntent.SetMultiPaneMode(it)) },
+                        )
+                    }
+                    SearchableSetting("theme.navigation_animation") {
+                        val styles = NavigationAnimationStyle.entries
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.navigation_animation),
+                            selectedValue = appShell.navigationAnimationStyle.storedValue,
+                            displayEntries = styles.map { style ->
+                                when (style) {
+                                    NavigationAnimationStyle.Default -> stringResource(R.string.text_default)
+                                    NavigationAnimationStyle.Miuix -> "Miuix"
+                                    NavigationAnimationStyle.Scale -> stringResource(R.string.navigation_animation_scale)
+                                }
+                            }.toTypedArray(),
+                            entryValues = styles.map { it.storedValue }.toTypedArray(),
+                            onValueChange = {
+                                onIntent(ThemeConfigIntent.SetNavigationAnimationStyle(
+                                    NavigationAnimationStyle.fromStoredValue(it)
+                                ))
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.predictive_back") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.predictive_back),
+                            description = stringResource(R.string.predictive_back_summary),
+                            checked = appShell.predictiveBackEnabled,
+                            onCheckedChange = {
+                                onIntent(
+                                    ThemeConfigIntent.SetPredictiveBackEnabled(it)
+                                )
+                            }
+                        )
+                    }
+                    SearchableSetting("theme.reader_shared_element") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.reader_shared_element),
+                            description = stringResource(R.string.reader_shared_element_summary),
+                            checked = appShell.readerSharedElementEnabled,
+                            onCheckedChange = {
+                                onIntent(ThemeConfigIntent.SetReaderSharedElementEnabled(it))
+                            }
+                        )
+                    }
+                    TextAnimationSettings(appShell.textAnimationLevel) { level ->
+                        onIntent(ThemeConfigIntent.SetTextAnimationLevel(level))
+                    }
+                }
+            }
+
+            item("theme-cards-lists") {
+                SplicedColumnGroup(title = stringResource(R.string.theme_cards_and_lists)) {
+                    SearchableSetting("theme.settings_search_container_background") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.settings_search_container_background),
+                            description = "大容器和项目分别使用独立的日间/夜间图片",
+                            checked = theme.enableContainerBackgroundImage,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(enableContainerBackgroundImage = value) }
+                            }
+                        )
+                    }
                     AnimatedVisibility(visible = theme.enableContainerBackgroundImage) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            ClickableSettingItem(
-                                title = "大容器背景图片",
-                                description = if (theme.largeContainerBackgroundImageLight.isNullOrBlank() &&
-                                    theme.largeContainerBackgroundImageDark.isNullOrBlank()
-                                ) {
-                                    stringResource(R.string.select_image)
-                                } else {
-                                    "已选择"
-                                },
-                                onClick = {
-                                    onIntent(
-                                        ThemeConfigIntent.ShowSheet(
-                                            ThemeConfigSheet.BackgroundImage(
-                                                BackgroundImageTarget.LargeContainer
+                            SearchableSetting("theme.settings_search_large_background") {
+                                ClickableSettingItem(
+                                    title = stringResource(R.string.settings_search_large_background),
+                                    description = if (theme.largeContainerBackgroundImageLight.isNullOrBlank() &&
+                                        theme.largeContainerBackgroundImageDark.isNullOrBlank()
+                                    ) {
+                                        stringResource(R.string.select_image)
+                                    } else {
+                                        "已选择"
+                                    },
+                                    onClick = {
+                                        onIntent(
+                                            ThemeConfigIntent.ShowSheet(
+                                                ThemeConfigSheet.BackgroundImage(
+                                                    BackgroundImageTarget.LargeContainer
+                                                )
                                             )
                                         )
-                                    )
-                                }
-                            )
-                            ClickableSettingItem(
-                                title = "项目背景图片",
-                                description = if (theme.itemBackgroundImageLight.isNullOrBlank() &&
-                                    theme.itemBackgroundImageDark.isNullOrBlank()
-                                ) {
-                                    stringResource(R.string.select_image)
-                                } else {
-                                    "已选择"
-                                },
-                                onClick = {
-                                    onIntent(
-                                        ThemeConfigIntent.ShowSheet(
-                                            ThemeConfigSheet.BackgroundImage(
-                                                BackgroundImageTarget.Item
+                                    }
+                                )
+                            }
+                            SearchableSetting("theme.settings_search_item_background") {
+                                ClickableSettingItem(
+                                    title = stringResource(R.string.settings_search_item_background),
+                                    description = if (theme.itemBackgroundImageLight.isNullOrBlank() &&
+                                        theme.itemBackgroundImageDark.isNullOrBlank()
+                                    ) {
+                                        stringResource(R.string.select_image)
+                                    } else {
+                                        "已选择"
+                                    },
+                                    onClick = {
+                                        onIntent(
+                                            ThemeConfigIntent.ShowSheet(
+                                                ThemeConfigSheet.BackgroundImage(
+                                                    BackgroundImageTarget.Item
+                                                )
                                             )
                                         )
-                                    )
-                                }
-                            )
+                                    }
+                                )
+                            }
                         }
                     }
-                    SliderSettingItem(
-                            title = stringResource(R.string.container_opacity),
-                            description = stringResource(
-                                R.string.container_opacity_summary,
-                                theme.containerOpacity
-                            ),
-                            value = theme.containerOpacity.toFloat(),
-                            defaultValue = 100f,
-                            valueRange = 0f..100f,
-                            onValueChange = { value ->
-                                updateTheme { it.copy(containerOpacity = value.toInt()) }
-                            }
-                    )
-                    SwitchSettingItem(
-                        title = stringResource(R.string.disable_spliced_group_corner_radius),
-                        description = stringResource(R.string.disable_spliced_group_corner_radius_summary),
-                        checked = theme.disableSplicedColumnGroupCornerRadius,
-                        onCheckedChange = { value ->
-                            updateTheme {
-                                it.copy(disableSplicedColumnGroupCornerRadius = value)
-                            }
-                        }
-                    )
-                    SwitchSettingItem(
-                        title = stringResource(R.string.base_card_corner_radius_override),
-                        description = stringResource(R.string.base_card_override_summary),
-                        checked = theme.overrideBaseCardCornerRadius,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(overrideBaseCardCornerRadius = value) }
-                        }
-                    )
-                    AnimatedVisibility(visible = theme.overrideBaseCardCornerRadius) {
+                    SearchableSetting("theme.container_opacity") {
                         SliderSettingItem(
-                            title = stringResource(R.string.base_card_corner_radius),
-                            description = "${theme.baseCardCornerRadius}dp",
-                            value = theme.baseCardCornerRadius,
-                            defaultValue = 16f,
-                            valueRange = 0f..40f,
-                            steps = 79,
-                            decimal = true,
-                            onValueChange = { value ->
-                                updateTheme { it.copy(baseCardCornerRadius = value) }
+                                title = stringResource(R.string.container_opacity),
+                                description = stringResource(
+                                    R.string.container_opacity_summary,
+                                    theme.containerOpacity
+                                ),
+                                value = theme.containerOpacity.toFloat(),
+                                defaultValue = 100f,
+                                valueRange = 0f..100f,
+                                onValueChange = { value ->
+                                    updateTheme { it.copy(containerOpacity = value.toInt()) }
+                                }
+                        )
+                    }
+                    SearchableSetting("theme.disable_spliced_group_corner_radius") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.disable_spliced_group_corner_radius),
+                            description = stringResource(R.string.disable_spliced_group_corner_radius_summary),
+                            checked = theme.disableSplicedColumnGroupCornerRadius,
+                            onCheckedChange = { value ->
+                                updateTheme {
+                                    it.copy(disableSplicedColumnGroupCornerRadius = value)
+                                }
                             }
                         )
                     }
-                    SwitchSettingItem(
-                        title = stringResource(R.string.base_card_border_override),
-                        description = stringResource(R.string.base_card_override_summary),
-                        checked = theme.overrideBaseCardBorder,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(overrideBaseCardBorder = value) }
-                        }
-                    )
-                    AnimatedVisibility(visible = theme.overrideBaseCardBorder) {
-                        Column {
+                    SearchableSetting("theme.base_card_corner_radius_override") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.base_card_corner_radius_override),
+                            description = stringResource(R.string.base_card_override_summary),
+                            checked = theme.overrideBaseCardCornerRadius,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(overrideBaseCardCornerRadius = value) }
+                            }
+                        )
+                    }
+                    AnimatedVisibility(visible = theme.overrideBaseCardCornerRadius) {
+                        SearchableSetting("theme.base_card_corner_radius") {
                             SliderSettingItem(
-                                title = stringResource(R.string.border_width),
-                                description = "${theme.baseCardBorderWidth}dp",
-                                value = theme.baseCardBorderWidth,
+                                title = stringResource(R.string.base_card_corner_radius),
+                                description = "${theme.baseCardCornerRadius}dp",
+                                value = theme.baseCardCornerRadius,
+                                defaultValue = 16f,
+                                valueRange = 0f..40f,
+                                steps = 79,
+                                decimal = true,
+                                onValueChange = { value ->
+                                    updateTheme { it.copy(baseCardCornerRadius = value) }
+                                }
+                            )
+                        }
+                    }
+                    SearchableSetting("theme.base_card_border_override") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.base_card_border_override),
+                            description = stringResource(R.string.base_card_override_summary),
+                            checked = theme.overrideBaseCardBorder,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(overrideBaseCardBorder = value) }
+                            }
+                        )
+                    }
+                    AnimatedVisibility(visible = theme.overrideBaseCardBorder) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            SearchableSetting("theme.border_width") {
+                                SliderSettingItem(
+                                    title = stringResource(R.string.border_width),
+                                    description = "${theme.baseCardBorderWidth}dp",
+                                    value = theme.baseCardBorderWidth,
+                                    defaultValue = 1f,
+                                    valueRange = 0f..5f,
+                                    steps = 49,
+                                    decimal = true,
+                                    onValueChange = { value ->
+                                        updateTheme { it.copy(baseCardBorderWidth = value) }
+                                    }
+                                )
+                            }
+                            SearchableSetting("theme.base_card_border_color_day") {
+                                BaseCardBorderColorSettingItem(
+                                    title = stringResource(R.string.base_card_border_color_day),
+                                    color = theme.baseCardBorderColor,
+                                    onClick = {
+                                        onIntent(
+                                            ThemeConfigIntent.ShowSheet(
+                                                ThemeConfigSheet.BaseCardBorderColor(false)
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+                            SearchableSetting("theme.base_card_border_color_night") {
+                                BaseCardBorderColorSettingItem(
+                                    title = stringResource(R.string.base_card_border_color_night),
+                                    color = theme.baseCardBorderColorNight,
+                                    onClick = {
+                                        onIntent(
+                                            ThemeConfigIntent.ShowSheet(
+                                                ThemeConfigSheet.BaseCardBorderColor(true)
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    SearchableSetting("theme.show_divider_line") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.show_divider_line),
+                            checked = theme.enableItemDivider,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(enableItemDivider = value) }
+                            }
+                        )
+                    }
+                    if (theme.enableItemDivider) {
+                        SearchableSetting("theme.theme_config_divider_width") {
+                            SliderSettingItem(
+                                title = stringResource(R.string.theme_config_divider_width),
+                                description = "${theme.itemDividerWidth}dp",
+                                value = theme.itemDividerWidth,
                                 defaultValue = 1f,
                                 valueRange = 0f..5f,
                                 steps = 49,
                                 decimal = true,
                                 onValueChange = { value ->
-                                    updateTheme { it.copy(baseCardBorderWidth = value) }
+                                    updateTheme { it.copy(itemDividerWidth = value) }
                                 }
                             )
-                            BaseCardBorderColorSettingItem(
-                                title = stringResource(R.string.base_card_border_color_day),
-                                color = theme.baseCardBorderColor,
-                                onClick = {
-                                    onIntent(
-                                        ThemeConfigIntent.ShowSheet(
-                                            ThemeConfigSheet.BaseCardBorderColor(false)
-                                        )
-                                    )
+                        }
+                        SearchableSetting("theme.theme_config_divider_length") {
+                            SliderSettingItem(
+                                title = stringResource(R.string.theme_config_divider_length),
+                                description = "${theme.itemDividerLength.toInt()}%",
+                                value = theme.itemDividerLength,
+                                defaultValue = 80f,
+                                valueRange = 30f..100f,
+                                steps = 14,
+                                onValueChange = { value ->
+                                    updateTheme { it.copy(itemDividerLength = value) }
                                 }
                             )
-                            BaseCardBorderColorSettingItem(
-                                title = stringResource(R.string.base_card_border_color_night),
-                                color = theme.baseCardBorderColorNight,
+                        }
+                        SearchableSetting("theme.tip_divider_color") {
+                            ClickableSettingItem(
+                                title = stringResource(R.string.tip_divider_color),
+                                option = if (theme.itemDividerColor != 0) "#${Integer.toHexString(theme.itemDividerColor).uppercase()}" else stringResource(R.string.click_to_select),
                                 onClick = {
                                     onIntent(
-                                        ThemeConfigIntent.ShowSheet(
-                                            ThemeConfigSheet.BaseCardBorderColor(true)
-                                        )
+                                        ThemeConfigIntent.ShowSheet(ThemeConfigSheet.DividerColor)
                                     )
+                                },
+                                trailingContent = {
+                                    if (theme.itemDividerColor != 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(theme.itemDividerColor))
+                                                .border(
+                                                    1.dp,
+                                                    LegadoTheme.colorScheme.outlineVariant,
+                                                    CircleShape
+                                                )
+                                        )
+                                    }
                                 }
                             )
                         }
                     }
-                    SwitchSettingItem(
-                        title = stringResource(R.string.show_divider_line),
-                        checked = theme.enableItemDivider,
-                        onCheckedChange = { value ->
-                            updateTheme { it.copy(enableItemDivider = value) }
+                }
+            }
+
+            item("theme-eye-protection") {
+                SplicedColumnGroup(title = stringResource(R.string.eye_protection)) {
+                    SearchableSetting("theme.eye_protection_enabled") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.eye_protection_enabled),
+                            description = stringResource(R.string.eye_protection_enabled_summary),
+                            checked = theme.eyeProtectionEnabled,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(eyeProtectionEnabled = value) }
+                            }
+                        )
+                    }
+
+                    SearchableSetting("theme.eye_protection_auto_night") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.eye_protection_auto_night),
+                            description = stringResource(R.string.eye_protection_auto_night_summary),
+                            checked = theme.eyeProtectionAutoNight,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(eyeProtectionAutoNight = value) }
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = theme.isEyeProtectionConfigured) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            SearchableSetting("theme.color_temperature") {
+                                SliderSettingItem(
+                                    title = stringResource(R.string.color_temperature),
+                                    description = stringResource(
+                                        R.string.color_temperature_summary,
+                                        theme.colorTemperature
+                                    ),
+                                    value = theme.colorTemperature.toFloat(),
+                                    defaultValue = 50f,
+                                    valueRange = 0f..100f,
+                                    onValueChange = { value ->
+                                        updateTheme { it.copy(colorTemperature = value.toInt()) }
+                                    }
+                                )
+                            }
+
+                            SearchableSetting("theme.eye_protection_schedule") {
+                                SwitchSettingItem(
+                                    title = stringResource(R.string.eye_protection_schedule),
+                                    description = stringResource(R.string.eye_protection_schedule_summary),
+                                    checked = theme.eyeProtectionSchedule,
+                                    onCheckedChange = { value ->
+                                        updateTheme { it.copy(eyeProtectionSchedule = value) }
+                                    }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = theme.eyeProtectionSchedule) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    SearchableSetting("theme.eye_protection_start_time") {
+                                        ClickableSettingItem(
+                                            title = stringResource(R.string.eye_protection_start_time),
+                                            option = theme.eyeProtectionStartTime,
+                                            onClick = {
+                                                onIntent(
+                                                    ThemeConfigIntent.RequestTimePicker(
+                                                        ThemeTimeField.EyeProtectionStart,
+                                                        theme.eyeProtectionStartTime,
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                    SearchableSetting("theme.eye_protection_end_time") {
+                                        ClickableSettingItem(
+                                            title = stringResource(R.string.eye_protection_end_time),
+                                            option = theme.eyeProtectionEndTime,
+                                            onClick = {
+                                                onIntent(
+                                                    ThemeConfigIntent.RequestTimePicker(
+                                                        ThemeTimeField.EyeProtectionEnd,
+                                                        theme.eyeProtectionEndTime,
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    )
-                    if (theme.enableItemDivider) {
-                        SliderSettingItem(
-                            title = stringResource(R.string.theme_config_divider_width),
-                            description = "${theme.itemDividerWidth}dp",
-                            value = theme.itemDividerWidth,
-                            defaultValue = 1f,
-                            valueRange = 0f..5f,
-                            steps = 49,
-                            decimal = true,
-                            onValueChange = { value ->
-                                updateTheme { it.copy(itemDividerWidth = value) }
+                    }
+                }
+            }
+
+            item("theme-book-details") {
+                SplicedColumnGroup(title = stringResource(R.string.book_info_page)) {
+                    SearchableSetting("theme.book_info_follow_cover_color") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.book_info_follow_cover_color),
+                            description = stringResource(R.string.book_info_follow_cover_color_summary),
+                            checked = theme.bookInfoFollowCoverColor,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(bookInfoFollowCoverColor = value) }
                             }
                         )
-                        SliderSettingItem(
-                            title = stringResource(R.string.theme_config_divider_length),
-                            description = "${theme.itemDividerLength.toInt()}%",
-                            value = theme.itemDividerLength,
-                            defaultValue = 80f,
-                            valueRange = 30f..100f,
-                            steps = 14,
+                    }
+                    SearchableSetting("theme.book_info_network_cover_background") {
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.book_info_network_cover_background),
+                            selectedValue = theme.bookInfoNetworkCoverBackground,
+                            displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
+                            entryValues = stringArrayResource(R.array.book_info_background_blur_values),
                             onValueChange = { value ->
-                                updateTheme { it.copy(itemDividerLength = value) }
+                                updateTheme { it.copy(bookInfoNetworkCoverBackground = value) }
                             }
                         )
+                    }
+                    SearchableSetting("theme.book_info_default_cover_background") {
+                        DropdownListSettingItem(
+                            title = stringResource(R.string.book_info_default_cover_background),
+                            selectedValue = theme.bookInfoDefaultCoverBackground,
+                            displayEntries = stringArrayResource(R.array.book_info_background_blur_entries),
+                            entryValues = stringArrayResource(R.array.book_info_background_blur_values),
+                            onValueChange = { value ->
+                                updateTheme { it.copy(bookInfoDefaultCoverBackground = value) }
+                            }
+                        )
+                    }
+                }
+                SplicedColumnGroup(title = stringResource(R.string.theme_book_relationships)) {
+                    SearchableSetting("theme.book_info_author_search_fallback") {
+                        SwitchSettingItem(
+                            title = stringResource(R.string.book_info_author_search_fallback),
+                            description = stringResource(R.string.book_info_author_search_fallback_summary),
+                            checked = theme.bookInfoAuthorSearchFallback,
+                            onCheckedChange = { value ->
+                                updateTheme { it.copy(bookInfoAuthorSearchFallback = value) }
+                            }
+                        )
+                    }
+                }
+            }
+
+            item("theme-reset-defaults") {
+                SplicedColumnGroup {
+                    SearchableSetting("theme.theme_config_reset_defaults") {
                         ClickableSettingItem(
-                            title = stringResource(R.string.tip_divider_color),
-                            option = if (theme.itemDividerColor != 0) "#${Integer.toHexString(theme.itemDividerColor).uppercase()}" else stringResource(R.string.click_to_select),
+                            title = stringResource(R.string.theme_config_reset_defaults),
+                            description = stringResource(R.string.theme_config_reset_defaults_summary),
                             onClick = {
                                 onIntent(
-                                    ThemeConfigIntent.ShowSheet(ThemeConfigSheet.DividerColor)
+                                    ThemeConfigIntent.ShowDialog(ThemeConfigDialog.ResetDefaults)
                                 )
-                            },
-                            trailingContent = {
-                                if (theme.itemDividerColor != 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(theme.itemDividerColor))
-                                            .border(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.outlineVariant,
-                                                CircleShape
-                                            )
-                                    )
-                                }
                             }
                         )
                     }
                 }
             }
-
-            item {
-                SplicedColumnGroup {
-                    ClickableSettingItem(
-                        title = stringResource(R.string.theme_config_reset_defaults),
-                        description = stringResource(R.string.theme_config_reset_defaults_summary),
-                        onClick = {
-                            onIntent(
-                                ThemeConfigIntent.ShowDialog(ThemeConfigDialog.ResetDefaults)
-                            )
-                        }
-                    )
-                }
-            }
-
         }
     }
 
@@ -850,29 +1035,22 @@ fun ThemeConfigScreen(
         onRemoveDark = { removeImage(true) },
     )
 
-    MainNavigationSettingsSheet(
-        show = state.activeSheet == ThemeConfigSheet.MainNavigation,
+    MainNavigationOrderSheet(
+        show = state.activeSheet == ThemeConfigSheet.NavigationOrder,
         settings = appShell,
         onDismissRequest = { onIntent(ThemeConfigIntent.DismissSheet) },
         onSetVisible = { route, visible ->
             onIntent(ThemeConfigIntent.SetMainDestinationVisible(route, visible))
         },
         onSetOrder = { onIntent(ThemeConfigIntent.SetMainNavigationOrder(it)) },
-        onSetDefault = { onIntent(ThemeConfigIntent.SetDefaultHomePage(it)) },
-        onRequestNavigationIcon = { onIntent(ThemeConfigIntent.RequestNavigationIcon(it)) },
-        onClearNavigationIcon = { onIntent(ThemeConfigIntent.SelectNavigationIcon(it, "")) },
-        onSetLabelVisibilityMode = {
-            onIntent(ThemeConfigIntent.SetLabelVisibilityMode(it))
-        },
     )
 
-    TopBottomBarSettingsSheet(
-        show = state.activeSheet == ThemeConfigSheet.TopBottomBar,
-        appShell = appShell,
-        theme = theme,
-        isMiuixEngine = ThemeResolver.isMiuixEngine(appShell.composeEngine),
+    NavIconManageSheet(
+        show = state.activeSheet == ThemeConfigSheet.NavIcons,
+        settings = appShell,
         onDismissRequest = { onIntent(ThemeConfigIntent.DismissSheet) },
-        onIntent = onIntent,
+        onSelectIcon = { onIntent(ThemeConfigIntent.RequestNavigationIcon(it)) },
+        onClearIcon = { onIntent(ThemeConfigIntent.SelectNavigationIcon(it, "")) },
     )
 
 
@@ -922,21 +1100,45 @@ fun ThemeConfigScreen(
         onDismissRequest = { onIntent(ThemeConfigIntent.DismissSheet) },
         onSelectFont = { onIntent(ThemeConfigIntent.SelectAppFont(it)) },
         onOpenFolderPicker = { onIntent(ThemeConfigIntent.RequestFontFolder) },
-        startAction = {
-            MediumTonalButton(
-                icon = Icons.Default.Delete,
-                contentDescription = stringResource(R.string.clear),
-                onClick = {
-                    onIntent(ThemeConfigIntent.ClearAppFont)
-                    onIntent(ThemeConfigIntent.DismissSheet)
-                }
-            )
-        },
+        startSheetAction = SheetAction(
+            icon = Icons.Default.Delete,
+            contentDescription = stringResource(R.string.clear),
+            onClick = {
+                onIntent(ThemeConfigIntent.ClearAppFont)
+                onIntent(ThemeConfigIntent.DismissSheet)
+            },
+        ),
         folderIcon = Icons.Default.Add,
         folderContentDescription = stringResource(R.string.select_folder),
         emptyText = stringResource(R.string.theme_config_no_font_files),
     )
 
+}
+
+@Composable
+private fun TextAnimationSettings(
+    level: TextAnimationLevel,
+    onLevelChange: (TextAnimationLevel) -> Unit,
+) {
+    SearchableSetting("theme.text_animation_level") {
+        DropdownListSettingItem(
+            title = stringResource(R.string.text_animation_level),
+            selectedValue = level.storedValue,
+            displayEntries = TextAnimationLevel.entries.map {
+                stringResource(
+                    when (it) {
+                        TextAnimationLevel.Slide -> R.string.text_animation_slide
+                        TextAnimationLevel.Off -> R.string.close
+                        TextAnimationLevel.Subtle -> R.string.text_animation_subtle
+                        TextAnimationLevel.Standard -> R.string.text_animation_standard
+                        TextAnimationLevel.Strong -> R.string.text_animation_strong
+                    }
+                )
+            }.toTypedArray(),
+            entryValues = TextAnimationLevel.entries.map { it.storedValue }.toTypedArray(),
+            onValueChange = { onLevelChange(TextAnimationLevel.fromStoredValue(it)) },
+        )
+    }
 }
 
 @Composable
@@ -962,16 +1164,18 @@ private fun BaseCardBorderColorSettingItem(
                         color.takeIf { it != 0 }?.let(::Color)
                             ?: LegadoTheme.colorScheme.outlineVariant
                     )
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    .border(1.dp, LegadoTheme.colorScheme.outlineVariant, CircleShape)
             )
         }
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ThemeModeSelector(
     selectedMode: String,
-    onModeSelected: (String) -> Unit
+    onModeSelected: (String) -> Unit,
+    enabled: Boolean = true,
 ) {
     val modes = listOf(
         Triple("0", stringResource(R.string.flow_sys), Icons.Filled.BrightnessMedium),
@@ -979,20 +1183,33 @@ fun ThemeModeSelector(
         Triple("2", stringResource(R.string.dark_mode), Icons.Filled.DarkMode)
     )
 
+    val selectedIndex = modes.indexOfFirst { it.first == selectedMode }
+        .coerceAtLeast(0)
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
     ) {
+        val modifiers = listOf(Modifier.weight(1.2f), Modifier.weight(1f), Modifier.weight(1f))
+
         modes.forEachIndexed { index, (value, label, icon) ->
-            MediumTonalButton(
-                onClick = {
-                    if (selectedMode != value) onModeSelected(value)
-                },
-                selected = selectedMode == value,
-                icon = icon,
-                text = label,
-                modifier = Modifier.weight(if (index == 0) 1.2f else 1f),
-            )
+            ToggleButton(
+                checked = selectedIndex == index,
+                onCheckedChange = { onModeSelected(value) },
+                enabled = enabled,
+                modifier = modifiers[index].semantics { role = Role.RadioButton },
+                shapes = when (index) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                }
+            ) {
+                Icon(imageVector = icon, contentDescription = null)
+                Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+                Text(text = label, overflow = TextOverflow.Ellipsis, maxLines = 1)
+            }
         }
     }
 }
@@ -1007,16 +1224,16 @@ fun ThemeColorSelector(
     paletteStyle: String?,
     customLightSeedColor: Int,
     customNightSeedColor: Int,
-    onThemeSelected: (String) -> Unit
+    onThemeSelected: (String) -> Unit,
+    enabled: Boolean = true,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
     ) {
-        items(
-            items = themes,
-            key = { (_, value) -> value },
-        ) { (label, value) ->
+        items(themes) { (label, value) ->
             ThemeColorButton(
                 context = context,
                 label = label,
@@ -1027,6 +1244,7 @@ fun ThemeColorSelector(
                 paletteStyle = paletteStyle,
                 customLightSeedColor = customLightSeedColor,
                 customNightSeedColor = customNightSeedColor,
+                enabled = enabled,
                 onClick = { onThemeSelected(value) }
             )
         }
@@ -1045,11 +1263,13 @@ fun ThemeColorButton(
     paletteStyle: String?,
     customLightSeedColor: Int,
     customNightSeedColor: Int,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     // 配色方案由种子色实时生成，开销不小，缓存避免无关重组时重复计算
+    val composeEngine = LegadoTheme.composeEngine
     val colors = remember(
-        value, isDark, isAmoled, paletteStyle, customLightSeedColor, customNightSeedColor
+        value, isDark, isAmoled, paletteStyle, customLightSeedColor, customNightSeedColor, composeEngine
     ) {
         getThemeColorPalette(
             context = context,
@@ -1058,28 +1278,36 @@ fun ThemeColorButton(
             isAmoled = isAmoled,
             paletteStyle = paletteStyle,
             customLightSeedColor = customLightSeedColor,
-            customNightSeedColor = customNightSeedColor
+            customNightSeedColor = customNightSeedColor,
+            composeEngine = composeEngine,
         )
     }
     val borderWidth by animateDpAsState(
         targetValue = if (isSelected) 2.dp else 0.dp,
-        animationSpec = tween(durationMillis = 150),
         label = "borderWidth"
     )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Card(
-            onClick = onClick,
-            modifier = Modifier.size(64.dp),
-            shape = RoundedCornerShape(16.dp),
-            border = if (borderWidth > 0.dp) {
-                BorderStroke(borderWidth, LegadoTheme.colorScheme.primary)
-            } else {
-                null
-            },
-            colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.surfaceContainer)
+                .then(
+                    if (isSelected) {
+                        Modifier.border(
+                            borderWidth,
+                            LegadoTheme.colorScheme.primary,
+                            RoundedCornerShape(16.dp)
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -1124,10 +1352,10 @@ fun ThemeColorButton(
                             .clip(RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
+                        AppIcon(
                             imageVector = Icons.Default.Check,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = LegadoTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -1155,8 +1383,9 @@ fun ThemeCard(
     customLightSeedColor: Int,
     customNightSeedColor: Int
 ) {
+    val composeEngine = LegadoTheme.composeEngine
     val colors = remember(
-        value, isDark, isAmoled, paletteStyle, customLightSeedColor, customNightSeedColor
+        value, isDark, isAmoled, paletteStyle, customLightSeedColor, customNightSeedColor, composeEngine
     ) {
         getThemeColors(
             context = context,
@@ -1165,20 +1394,21 @@ fun ThemeCard(
             isAmoled = isAmoled,
             paletteStyle = paletteStyle,
             customLightSeedColor = customLightSeedColor,
-            customNightSeedColor = customNightSeedColor
+            customNightSeedColor = customNightSeedColor,
+            composeEngine = composeEngine,
         )
     }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Card(
+        Box(
             modifier = Modifier
                 .width(128.dp)
-                .height(256.dp),
-            shape = MaterialTheme.shapes.large,
-            border = BorderStroke(1.dp, colors.primary),
-            colors = CardDefaults.cardColors(containerColor = colors.surface)
+                .height(256.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.surface)
+                .border(1.dp, colors.primary, RoundedCornerShape(16.dp))
         ) {
             ConstraintLayout(
                 modifier = Modifier.fillMaxSize()
@@ -1267,7 +1497,8 @@ private fun getThemeColorPalette(
     paletteStyle: String?,
     materialVersion: String? = null,
     customLightSeedColor: Int = 0,
-    customNightSeedColor: Int = 0
+    customNightSeedColor: Int = 0,
+    composeEngine: ComposeEngine,
 ): ThemeColorPalette {
     val appThemeMode = ThemeResolver.resolveThemeMode(value)
     val customSeedColor = if (isDark) customNightSeedColor else customLightSeedColor
@@ -1278,7 +1509,8 @@ private fun getThemeColorPalette(
         isAmoled = isAmoled,
         paletteStyle = paletteStyle,
         materialVersion = materialVersion,
-        customSeedColor = customSeedColor
+        customSeedColor = customSeedColor,
+        composeEngine = composeEngine,
     )
 
     return ThemeColorPalette(
@@ -1298,7 +1530,8 @@ private fun getThemeColors(
     paletteStyle: String?,
     materialVersion: String? = null,
     customLightSeedColor: Int = 0,
-    customNightSeedColor: Int = 0
+    customNightSeedColor: Int = 0,
+    composeEngine: ComposeEngine,
 ): ThemeColors {
     val appThemeMode = ThemeResolver.resolveThemeMode(value)
     val customSeedColor = if (isDark) customNightSeedColor else customLightSeedColor
@@ -1309,7 +1542,8 @@ private fun getThemeColors(
         isAmoled = isAmoled,
         paletteStyle = paletteStyle,
         materialVersion = materialVersion,
-        customSeedColor = customSeedColor
+        customSeedColor = customSeedColor,
+        composeEngine = composeEngine,
     )
 
     return ThemeColors(

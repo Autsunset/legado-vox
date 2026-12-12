@@ -2,10 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+    <!-- COUI entry points are isolated behind the Android 14 theme gate. -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur,top.yukonga.miuix.kmp.glass,com.itos.coui,com.itos.coui.material3,com.itos.coui.icons" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 自 Android 17 (API 37) 起本地网络保护强制生效：接受局域网入站连接需要该运行时权限，
+         否则 Web 服务对局域网内其他设备不可达。targetSdk < 37 时不得声明该权限。 -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -24,6 +28,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:name=".App"
@@ -38,11 +44,18 @@
         android:supportsRtl="true"
         android:theme="@style/Base.AppTheme"
         tools:ignore="AllowBackup,GoogleAppIndexingWarning,UnusedAttribute">
+        <!-- Allows adb/Perfetto to inspect release-like reader startup without exposing it to apps. -->
+        <profileable
+            android:shell="true"
+            tools:targetApi="q" />
         <!-- 图标0 -->
         <activity
             android:name=".ui.main.LauncherW"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcherw">
             <intent-filter>
@@ -57,8 +70,11 @@
         </activity>
         <activity
             android:name=".ui.main.Launcher0"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher0">
             <intent-filter>
@@ -74,8 +90,11 @@
         <!-- 图标1 -->
         <activity
             android:name=".ui.main.Launcher1"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher1">
             <intent-filter>
@@ -91,8 +110,11 @@
         <!-- 图标2 -->
         <activity
             android:name=".ui.main.Launcher2"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher2">
             <intent-filter>
@@ -108,8 +130,11 @@
         <!-- 图标3 -->
         <activity
             android:name=".ui.main.Launcher3"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher3">
             <intent-filter>
@@ -125,8 +150,11 @@
         <!-- 图标4 -->
         <activity
             android:name=".ui.main.Launcher4"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher4">
             <intent-filter>
@@ -142,8 +170,11 @@
         <!-- 图标5 -->
         <activity
             android:name=".ui.main.Launcher5"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher5">
             <intent-filter>
@@ -159,8 +190,11 @@
         <!-- 图标6 -->
         <activity
             android:name=".ui.main.Launcher6"
+            android:alwaysRetainTaskState="true"
             android:enabled="false"
             android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:icon="@mipmap/launcher6">
             <intent-filter>
@@ -177,8 +211,9 @@
         <activity
             android:name=".ui.main.MainActivity"
             android:alwaysRetainTaskState="true"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
+            android:configChanges="locale|layoutDirection|uiMode|orientation|screenSize|smallestScreenSize|screenLayout"
             android:enableOnBackInvokedCallback="true"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
@@ -197,40 +232,7 @@
             android:enableOnBackInvokedCallback="true"
             android:exported="false"
             android:windowSoftInputMode="adjustPan|stateHidden" />
-        <!-- 阅读漫画界面 -->
-        <activity
-            android:name=".ui.book.manga.ReadMangaActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:exported="false"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTask">
-            <intent-filter>
-                <action android:name="com.samsung.android.support.REMOTE_ACTION" />
-            </intent-filter>
-
-            <meta-data
-                android:name="com.samsung.android.support.REMOTE_ACTION"
-                android:resource="@xml/spen_remote_actions" />
-        </activity>
-        <!-- 书籍详情页 -->
-        <activity
-            android:name=".ui.book.info.BookInfoActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTop" />
-        <!-- 书籍信息编辑 -->
-        <activity
-            android:name=".ui.book.info.edit.BookInfoEditActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize|stateHidden" />
-        <!-- 音频播放界面 -->
-        <activity
-            android:name="io.legado.app.ui.book.audio.AudioPlayActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTask" />
+        <!-- 音频播放界面（nav3 路由，见 MainRouteAudioPlay） -->
         <!-- 授权界面 -->
         <activity
             android:name="io.legado.app.lib.permission.PermissionActivity"
@@ -248,43 +250,6 @@
             android:enableOnBackInvokedCallback="true"
             android:excludeFromRecents="true"
             android:launchMode="singleTask" />
-        <!-- txt目录规则管理 -->
-        <activity
-            android:name=".ui.book.toc.rule.TxtTocRuleActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTop" />
-        <!-- txt目录规则预览(阅读界面) -->
-        <activity
-            android:name=".ui.book.toc.rule.preview.TxtTocRulePreviewActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTop" />
-        <!-- 替换规则界面 -->
-        <activity
-            android:name=".ui.replace.ReplaceRuleActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:windowSoftInputMode="adjustResize"
-            android:launchMode="singleTop" />
-        <!-- 目录 -->
-        <activity
-            android:name=".ui.book.toc.TocActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTop" />
-        <!-- 书签 -->
-        <activity
-            android:name=".ui.book.bookmark.AllBookmarkActivity"
-            android:configChanges="locale|layoutDirection|uiMode|screenLayout"
-            android:enableOnBackInvokedCallback="true"
-            android:launchMode="singleTop" />
-        <!-- 字典管理 -->
-        <activity
-            android:name=".ui.dict.rule.DictRuleActivity"
-            android:enableOnBackInvokedCallback="true"
-            android:configChanges="locale|layoutDirection|uiMode|orientation|screenSize|screenLayout"
-            android:hardwareAccelerated="true" />
         <activity
             android:name=".ui.dict.DictActivity"
             android:enableOnBackInvokedCallback="true"
@@ -296,13 +261,6 @@
             android:enableOnBackInvokedCallback="true"
             android:configChanges="locale|layoutDirection|uiMode|orientation|screenSize|screenLayout"
             android:hardwareAccelerated="true" />
-        <!-- 选择文件 -->
-        <activity
-            android:name=".ui.file.HandleFileActivity"
-            android:enableOnBackInvokedCallback="true"
-            android:configChanges="locale|layoutDirection|uiMode|orientation|screenSize|screenLayout"
-            android:hardwareAccelerated="true"
-            android:theme="@style/AppTheme.Transparent" />
         <!-- 文字处理 -->
         <activity
             android:name=".receiver.SharedReceiverActivity"
@@ -370,6 +328,8 @@
                 <data android:scheme="file" />
                 <!-- text -->
                 <data android:mimeType="text/plain" />
+                <!-- Markdown -->
+                <data android:mimeType="text/markdown" />
                 <!-- json -->
                 <data android:mimeType="application/json" />
                 <!-- EPUB -->
@@ -407,6 +367,13 @@
                 <data android:pathAdvancedPattern=".*\\.[jJ][sS][oO][nN]" />
                 <data android:pathPattern=".*\\.json" />
                 <data android:pathPattern=".*\\.JSON" />
+                <!-- Markdown -->
+                <data android:pathAdvancedPattern=".*\\.[mM][dD]" />
+                <data android:pathPattern=".*\\.md" />
+                <data android:pathPattern=".*\\.MD" />
+                <data android:pathAdvancedPattern=".*\\.[mM][aA][rR][kK][dD][oO][wW][nN]" />
+                <data android:pathPattern=".*\\.markdown" />
+                <data android:pathPattern=".*\\.MARKDOWN" />
                 <!-- EPUB -->
                 <data android:pathAdvancedPattern=".*\\.[eE][pP][uU][bB]" />
                 <data android:pathPattern=".*\\.epub" />
@@ -451,6 +418,11 @@
         <service
             android:name=".service.ExportBookService"
             android:foregroundServiceType="dataSync" />
+        <!--
+          Web 服务是用户主动开启、需要长期运行的本地 HTTP 服务，不属于「数据同步」：
+          dataSync 自 Android 15 起受「任意 24 小时累计 6 小时」运行配额限制，配额耗尽后
+          startForeground 会抛 ForegroundServiceStartNotAllowedException。specialUse 无时长上限。
+        -->
         <service
             android:name=".service.WebService"
             android:foregroundServiceType="specialUse">
@@ -458,9 +430,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="local_http_server" />
         </service>
+        <!-- 磁贴自身不发前台通知，类型仅与 WebService 保持一致，避免误读。 -->
         <service
             android:name=".service.WebTileService"
             android:exported="true"
+            android:foregroundServiceType="specialUse"
             android:icon="@drawable/ic_web_service_noti"
             android:label="@string/web_service"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
@@ -477,6 +451,9 @@
             android:foregroundServiceType="mediaPlayback" />
         <service
             android:name=".service.AudioPlayService"
+            android:foregroundServiceType="mediaPlayback" />
+        <service
+            android:name=".service.VideoPlayService"
             android:foregroundServiceType="mediaPlayback" />
         <service
             android:name=".service.DownloadService"

@@ -13,6 +13,8 @@ import kotlin.math.abs
 /** Applies VoxEngine-style speed-without-pitch-shift to app-internal MiMo WAV audio. */
 @SuppressLint("UnsafeOptInUsageError")
 internal object WavAudioSpeedProcessor {
+    fun sampleRate(bytes: ByteArray): Int? = parsePcm16Wav(bytes)?.sampleRate
+
     fun process(audio: CloudTtsAudio, speed: Float): CloudTtsAudio {
         if (!speed.isFinite() || abs(speed - 1f) < 0.01f) return audio
         val wav = parsePcm16Wav(audio.bytes) ?: return audio

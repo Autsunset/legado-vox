@@ -18,6 +18,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.domain.gateway.TranslationCacheGateway
 import io.legado.app.domain.gateway.BookExportSettingsGateway
+import io.legado.app.domain.gateway.MangaExportGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.domain.gateway.TranslationSettingsGateway
@@ -26,8 +27,12 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.MixedContentSegments
 import io.legado.app.help.book.getExportFileName
+import io.legado.app.help.book.isLocalManga
 import io.legado.app.help.book.isLocalModified
+import io.legado.app.help.book.isImage
+import io.legado.app.help.book.isParagraphBubbleImageSrc
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.ui.main.MainActivity
@@ -113,6 +118,7 @@ class ExportBookService : BaseService(), KoinComponent {
 
     private val translationCacheRepository: TranslationCacheGateway by inject()
     private val bookExportSettingsGateway: BookExportSettingsGateway by inject()
+    private val mangaExportGateway: MangaExportGateway by inject()
     private val translationSettingsGateway: TranslationSettingsGateway by inject()
     private val otherSettingsGateway: OtherSettingsGateway by inject()
     private val readSettingsGateway: ReadSettingsGateway by inject()
@@ -228,14 +234,32 @@ class ExportBookService : BaseService(), KoinComponent {
                 val book = appDb.bookDao.getBook(bookUrl)
                 try {
                     book ?: throw NoStackTraceException("获取${bookUrl}书籍出错")
-                    refreshChapterList(book)
+                    if (!book.isImage) {
+                        if (book.isLocalManga) {
+                            throw NoStackTraceException(getString(R.string.local_manga_requires_reader))
+                        }
+                        refreshChapterList(book)
+                    }
                     notificationContentText = getString(
                         R.string.export_book_notification_content,
                         book.name,
                         waitExportBooks.size
                     )
                     upExportNotification()
-                    if (exportConfig.type == "epub") {
+                    if (book.isImage) {
+                        exportMsg[bookUrl] = getString(R.string.feature_manga_export_checking)
+                        notifyExportBookChanged(bookUrl)
+                        mangaExportGateway.export(
+                            bookUrl = bookUrl,
+                            destination = exportConfig.path,
+                            format = exportConfig.settings.mangaExportFormat,
+                            fileNameTemplate = exportConfig.settings.bookExportFileName,
+                        ) { completed, total ->
+                            exportProgress[bookUrl] = completed
+                            exportMsg[bookUrl] = getString(R.string.feature_manga_export_progress, completed, total)
+                            notifyExportBookChanged(bookUrl)
+                        }
+                    } else if (exportConfig.type == "epub") {
                         if (exportConfig.epubScope.isNullOrBlank()) {
                             exportEpub(exportConfig.path, book)
                             // Also export translation if cache exists
@@ -284,7 +308,7 @@ class ExportBookService : BaseService(), KoinComponent {
     }
 
     private data class SrcData(
-        val chapterTitle: String,
+        val chapter: BookChapter,
         val index: Int,
         val src: String
     )
@@ -315,14 +339,14 @@ class ExportBookService : BaseService(), KoinComponent {
                 // Only export images for original source
                 if (source == ContentSource.Original) {
                     srcList?.forEach {
-                        val vFile = BookHelp.getImage(book, it.src)
+                        val vFile = BookHelp.getImage(book, it.chapter, it.src)
                         if (vFile.exists()) {
                             fileDoc.createFileIfNotExist(
                                 "${it.index}-${MD5Utils.md5Encode16(it.src)}.jpg",
                                 subDirs = arrayOf(
                                     "${book.name}_${book.author}",
                                     "images",
-                                    it.chapterTitle
+                                    it.chapter.title
                                 )
                             ).writeFile(vFile)
                         }
@@ -412,7 +436,7 @@ class ExportBookService : BaseService(), KoinComponent {
             ContentSource.Original -> BookHelp.getContent(book, chapter)
             ContentSource.Translation -> translationCacheRepository.readTranslation(book, chapter, targetLanguage)
         }
-        val processedContent = contentProcessor
+        val processedContent = MixedContentSegments.toPlainText(contentProcessor
             .getContent(
                 book,
                 // 不导出vip标识
@@ -422,16 +446,17 @@ class ExportBookService : BaseService(), KoinComponent {
                 useReplace = useReplace,
                 chineseConvert = false,
                 reSegment = false
-            ).toString()
+            ).toString())
         if (currentExportSettings.exportPictureFile && source == ContentSource.Original) {
             //txt导出图片文件 - only for original source
             val srcList = arrayListOf<SrcData>()
-            content?.split("\n")?.forEachIndexed { index, text ->
-                val matcher = AppPattern.imgPattern.matcher(text)
-                while (matcher.find()) {
-                    matcher.group(1)?.let {
+            MixedContentSegments.toPlainText(content.orEmpty()).split("\n").forEachIndexed { index, text ->
+                for (m in AppPattern.imgPattern.findAll(text)) {
+                    m.groupValues[1].takeIf { it.isNotEmpty() }?.let {
+                        // 段评气泡是排版时现算的，没有可导出的图片文件（#2593）
+                        if (isParagraphBubbleImageSrc(it)) return@let
                         val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
-                        srcList.add(SrcData(chapter.title, index, src))
+                        srcList.add(SrcData(chapter, index, src))
                     }
                 }
             }
@@ -727,15 +752,16 @@ class ExportBookService : BaseService(), KoinComponent {
         val resources = arrayListOf<Resource>()
         content.split("\n").forEach { text ->
             var text1 = text
-            val matcher = AppPattern.imgPattern.matcher(text)
-            while (matcher.find()) {
-                matcher.group(1)?.let { rawSrc ->
+            for (m in AppPattern.imgPattern.findAll(text)) {
+                m.groupValues[1].takeIf { it.isNotEmpty() }?.let { rawSrc ->
+                    // 气泡没有对应的 Images/* 资源；改写会把能渲染的气泡换成坏链（#2593）
+                    if (isParagraphBubbleImageSrc(rawSrc)) return@let
                     val src = NetworkUtils.getAbsoluteURL(chapter.url, rawSrc)
                     val originalHref =
                         "${MD5Utils.md5Encode16(src)}.${BookHelp.getImageSuffix(src)}"
                     val href =
                         "Images/${MD5Utils.md5Encode16(src)}.${BookHelp.getImageSuffix(src)}"
-                    val vFile = BookHelp.getImage(book, src)
+                    val vFile = BookHelp.getImage(book, chapter, src)
                     val fp = FileResourceProvider(vFile.parent)
                     if (vFile.exists()) {
                         val img = LazyResource(fp, href, originalHref)

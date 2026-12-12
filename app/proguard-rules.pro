@@ -63,6 +63,7 @@
 -keep class **.data.entities.**{*;}
 # Gson反序列化用的数据传输类
 -keep class io.legado.app.help.readaloud.resolve.SpeakerMatchRule { *; }
+-keep class io.legado.app.help.config.ReadBookConfig$Config{*;}
 -keep class io.legado.app.model.translation.**{*;}
 -keep class io.legado.app.domain.model.DictPair{*;}
 -keep class io.legado.app.domain.model.BookDictionary{*;}
@@ -76,17 +77,6 @@
 -keep class io.legado.app.data.repository.OpenAIResponse{*;}
 -keep class io.legado.app.data.repository.OpenAIChoice{*;}
 -keep class io.legado.app.data.repository.OpenAIMessage{*;}
-# hutool-core hutool-crypto
--keep class
-!cn.hutool.core.util.RuntimeUtil,
-!cn.hutool.core.util.ClassLoaderUtil,
-!cn.hutool.core.util.ReflectUtil,
-!cn.hutool.core.util.SerializeUtil,
-!cn.hutool.core.util.ClassUtil,
-cn.hutool.core.codec.**,
-cn.hutool.core.util.**{*;}
--keep class cn.hutool.crypto.**{*;}
--dontwarn cn.hutool.**
 # 缓存 Cookie
 -keep class **.help.http.CookieStore{*;}
 -keep class **.help.CacheManager{*;}
@@ -95,6 +85,12 @@ cn.hutool.core.util.**{*;}
 
 # markwon
 -dontwarn org.commonmark.ext.gfm.**
+
+# hutool-core hutool-crypto（书源 JS 通过 Packages.cn.hutool.* 反射调用，需整体保留）
+-keep class cn.hutool.crypto.**{*;}
+-keep class cn.hutool.core.codec.**{*;}
+-keep class cn.hutool.core.util.**{*;}
+-dontwarn cn.hutool.**
 
 -keep class okhttp3.*{*;}
 -keep class okio.*{*;}

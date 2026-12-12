@@ -12,10 +12,10 @@ import io.legado.app.data.repository.ReadSettingsRepository
 import io.legado.app.data.repository.ReplaceRuleRepository
 import io.legado.app.data.repository.UploadRepository
 import io.legado.app.domain.gateway.BookContentProcessGateway
+import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.model.TextProcessAction
 import io.legado.app.domain.model.TextProcessAnchor
 import io.legado.app.help.ReplaceAnalyzer
-import io.legado.app.help.config.AppConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.ContentProcessConfigUiState
 import io.legado.app.ui.book.read.ContentProcessItemUi
@@ -55,6 +55,7 @@ class ReplaceRuleViewModel(
     private val bookContentProcessGateway: BookContentProcessGateway,
     private val readSettingsRepository: ReadSettingsRepository,
     private val repository: ReplaceRuleRepository,
+    private val otherSettingsGateway: OtherSettingsGateway,
 ) : BaseRuleViewModel<ReplaceRuleItemUi, ReplaceRule, Long, ReplaceRuleUiState>(
     application,
     ReplaceRuleUiState(interaction = InteractionState(isLoading = true)),
@@ -161,6 +162,7 @@ class ReplaceRuleViewModel(
             is ReplaceRuleIntent.BottomSelectByIds -> bottomSelectByIds(intent.ids)
             is ReplaceRuleIntent.AddGroup -> addGroup(intent.group)
             is ReplaceRuleIntent.DeleteGroup -> delGroup(intent.group)
+            is ReplaceRuleIntent.DeleteGroups -> delGroups(intent.groups)
             is ReplaceRuleIntent.UpGroup -> upGroup(intent.oldGroup, intent.newGroup)
             // Book-specific
             is ReplaceRuleIntent.InitBookData -> initBookData(intent.bookUrl)
@@ -332,9 +334,8 @@ class ReplaceRuleViewModel(
                     rule
                 }
             if (rulesToSave.isNotEmpty()) {
-                rulesToSave.forEach { rule ->
-                    repository.insert(rule)
-                }
+                // 一次事务写全量：既少一轮磁盘 I/O，也让净化缓存的失效只发生一次。
+                repository.insert(*rulesToSave.toTypedArray())
                 withContext(Dispatchers.Main) {
                     _importState.value = BaseImportUiState.Idle
                     _eventChannel.send(BaseRuleEvent.ShowSnackbar("成功导入 ${rulesToSave.size} 条规则"))
@@ -392,6 +393,8 @@ class ReplaceRuleViewModel(
 
     private fun addGroup(group: String) = viewModelScope.launch { repository.addGroup(group) }
     private fun delGroup(group: String) = viewModelScope.launch { repository.delGroup(group) }
+    private fun delGroups(groups: List<String>) =
+        viewModelScope.launch { repository.clearGroups(groups) }
 
     private fun toTop(rule: ReplaceRule) =
         viewModelScope.launch { repository.toTop(rule, _sortMode.value == "desc") }
@@ -416,10 +419,11 @@ class ReplaceRuleViewModel(
 
     private fun initBookData(bookUrl: String) {
         val book = ReadBook.book
-        val textChapter = ReadBook.curTextChapter
+        val chapterInput = ReadBook.readerChapterInputWindow.current
         if (book != null && book.bookUrl == bookUrl) {
-            val effectiveRules = textChapter?.effectiveReplaceRules.orEmpty().toImmutableList()
-            val replaceEnabled = book.getUseReplaceRule(AppConfig.replaceEnableDefault)
+            val effectiveRules = chapterInput?.content?.effectiveReplaceRules.orEmpty().toImmutableList()
+            val replaceEnabled =
+                book.getUseReplaceRule(otherSettingsGateway.currentSettings.replaceEnableDefault)
             val chineseConvertActive = readSettingsRepository.currentSettings.chineseConverterType > 0
             val reSegmentActive = book.getReSegment()
             _bookState.update {
@@ -436,10 +440,14 @@ class ReplaceRuleViewModel(
 
     private fun toggleReplaceEnable() {
         ReadBook.book?.let { book ->
-            val enabled = !book.getUseReplaceRule(AppConfig.replaceEnableDefault)
+            val enabled = !book.getUseReplaceRule(
+                otherSettingsGateway.currentSettings.replaceEnableDefault
+            )
             book.setUseReplaceRule(enabled)
             ReadBook.saveRead()
             _bookState.update { it.copy(replaceEnabled = enabled) }
+            // 本书开关不走规则表，仓储收不到写入事件，这里直接让当前书重载正文。
+            ReadBook.loadContent(resetPageOffset = false)
         }
     }
 

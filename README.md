@@ -39,7 +39,7 @@ Legado Vox 保留 Legado 成熟的书源规则、书架、阅读器、订阅和 
 - 可以为单角色朗读选择默认引擎与默认音色；未匹配人物时也会使用该默认配置。
 - 支持人物与角色配音，将旁白、人物和未知对白绑定到不同音色。
 - 支持按页缓冲、可调单次合成字数、并行预合成、段落间隔、音频缓存保留时间、流式播放和缓存清理。
-- MiMo 合成可使用相邻段落上下文理解情绪，上下文与朗读正文分开传入。
+- MiMo 可在本机结合相邻段落推断情绪，不会把相邻段落作为合成文本发送。
 - 当前章节优先预合成；段间停顿会保留在途请求，当前章准备好后才预缓存后续 0–100 章。
 - 人物配音页支持编辑正则角色匹配规则，并以 JSON 导入导出；可匹配对话前或对话后的别名、动作和说话习惯。
 - 默认短段落间隔为 `100 ms`。
@@ -47,7 +47,7 @@ Legado Vox 保留 Legado 成熟的书源规则、书架、阅读器、订阅和 
 - MiMo 音色预设可选「粤语」风格；合成会按原文朗读，不会把普通话文本翻译成粤语口语。
 - 朗读播放器支持章节切换、定时、语速调节、后台播放和通知栏媒体控制。
 
-朗读设置 → 通用中可以调整提前缓冲页数（每页按 600 字估算）、单次合成上限（180–1800 字）、并发数和预加载章数。后续章节预缓存需要书籍正文已缓存到本地；章节音频会按「缓存保留时间」清理，想连续听几十章时请适当增大保留时间。修改合成参数后需重新开始听书。当前片段合成失败时会暂停并允许重试，失败内容不会保存为静音缓存。
+朗读设置 → 引擎与音色中可以调整提前缓冲页数（每页按 600 字估算）、单次合成上限（180–1800 字）、并发数和预加载章数。后续章节预缓存需要书籍正文已缓存到本地；章节音频会按「缓存保留时间」清理，想连续听几十章时请适当增大保留时间。修改合成参数后需重新开始听书。当前片段合成失败时会暂停并允许重试，失败内容不会保存为静音缓存。
 
 朗读设置 → 人物配音 → 编辑角色匹配规则，可填写 JSON 数组，例如 `[{"character":"张三","pattern":"小张.*笑道","afterDialogue":false,"enabled":true}]`。按数组顺序匹配，`afterDialogue` 控制对话前/后，`enabled` 控制启停。角色名应对应本书人物；用户锁定的人工标注保持优先。导入文件后可以检查内容再保存，导出的是已保存规则，规则文件不包含服务凭据。
 
@@ -64,6 +64,8 @@ Legado Vox 保留 Legado 成熟的书源规则、书架、阅读器、订阅和 
 ## 下载与安装
 
 请从 [GitHub Releases](https://github.com/Autsunset/legado-vox/releases) 下载 APK：
+
+从 1.2.0 开始，先选择产品，再按下表选择设备架构。日常阅读和听书推荐 `core`。需要在本机识别漫画文字、检测气泡和擦字时选择 `comic`，它包含额外模型，安装包更大。两者共用包名和签名，不能并排安装。应用内更新会保留当前产品。
 
 | 文件类型 | 适用设备 |
 | --- | --- |
@@ -134,36 +136,43 @@ Legado Vox 的主要功能运行在本地设备，不设自有内容服务器，
 
 ### 环境要求
 
-- JDK 21
-- Android SDK 37
-- Git
+- JDK 21，COUI 构建另需 JDK 25（Gradle 可自动下载）
+- Android SDK 37.2、37.1、37.0、36.1、36，设置 `ANDROID_HOME` 或配置 `local.properties` 的 `sdk.dir`
+- Git、Python 3.11+；重建 Web 前端另需 Node.js 22 和 pnpm 9
 - 约 8 GB 可用内存和足够的 Gradle 缓存空间
 
-快速编译检查：
+首次构建或子模块指针变化后，先准备固定版本的界面依赖：
 
 ```bash
-./gradlew :app:compileAppDebugKotlin
+git submodule update --init modules/miuix modules/coui modules/mochi
+python3 scripts/prepare-ui-forks.py
+```
+
+以下为基础版命令，漫画增强版将命令中的 `AppCore` 替换为 `AppComic`。快速编译检查：
+
+```bash
+./gradlew :app:compileAppCoreDebugKotlin
 ```
 
 构建并测试 Debug：
 
 ```bash
-./gradlew verifyConfigArchitecture testAppDebugUnitTest assembleAppDebug
+./gradlew verifyConfigArchitecture testAppCoreDebugUnitTest assembleAppCoreDebug
 ```
 
 构建启用 R8 和资源压缩的正式版：
 
 ```bash
-./gradlew assembleAppRelease
+./gradlew assembleAppCoreRelease
 ```
 
 构建不启用 R8 的排错版本：
 
 ```bash
-./gradlew assembleAppNoR8
+./gradlew assembleAppCoreNoR8
 ```
 
-APK 输出位于 `app/build/outputs/apk/app/<variant>/`。项目会分别生成 `arm64-v8a`、`armeabi-v7a` 和 `universal` APK。
+APK 输出位于 `app/build/outputs/apk/appCore/<variant>/` 或 `app/build/outputs/apk/appComic/<variant>/`。每个产品分别生成 `arm64-v8a`、`armeabi-v7a` 和 `universal` APK。GitHub 发布构建会从 `modules/web` 重建并打包 Web 前端。
 
 ### Release 签名
 

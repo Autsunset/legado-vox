@@ -3,6 +3,7 @@ package io.legado.app.ui.widget.dialog
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -14,9 +15,12 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -29,7 +33,10 @@ import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.size
+import androidx.core.view.updateLayoutParams
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -43,11 +50,13 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.databinding.DialogWebViewBinding
+import io.legado.app.domain.gateway.AppShellSettingsGateway
 import io.legado.app.domain.gateway.AppUiConfigurationGateway
+import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.WebCacheManager
-import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.http.handleRenderProcessGone
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
@@ -63,16 +72,18 @@ import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.association.OnLineImportActivity
-import io.legado.app.ui.file.HandleFileContract
+import androidx.activity.result.contract.ActivityResultContracts
 import io.legado.app.utils.ACache
 import io.legado.app.utils.GSON
+import io.legado.app.utils.applyDayNight
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.invisible
+import io.legado.app.utils.isNightMode
 import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.setLayout
-import io.legado.app.utils.applyDayNight
 import io.legado.app.utils.startActivity
+import io.legado.app.utils.sysConfiguration
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import io.legado.app.utils.visible
@@ -83,16 +94,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.koin.android.ext.android.inject
 import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
 import java.util.Date
-import org.koin.android.ext.android.inject
+import kotlin.math.roundToInt
 
 class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view),
     WebJsExtensions.Callback {
 
     companion object {
         const val DEFAULT_JS_INJECT_URL = "https://legado-inject-js.internal"
+        private const val ARG_HEIGHT_PERCENT = "heightPercent"
     }
 
     constructor(
@@ -101,7 +114,8 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         url: String,
         html: String? = null,
         preloadJs: String? = null,
-        config: String? = null
+        config: String? = null,
+        heightPercent: Int = 0,
     ) : this() {
         arguments = Bundle().apply {
             putString("sourceKey", sourceKey)
@@ -110,6 +124,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             putString("html", html)
             putString("preloadJs", preloadJs)
             putString("config", config)
+            putInt(ARG_HEIGHT_PERCENT, heightPercent)
         }
     }
 
@@ -123,14 +138,26 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
     }
     private val displayMetrics by lazy { resources.displayMetrics }
+    private val heightPercent get() = arguments?.getInt(ARG_HEIGHT_PERCENT) ?: 0
     private val appUiConfigurationGateway by inject<AppUiConfigurationGateway>()
-    private var appliedDarkTheme: Boolean? = null
-    private val selectImageDir = registerForActivityResult(HandleFileContract()) {
-        it.uri?.let { uri ->
-            ACache.get().put(imagePathKey, uri.toString())
-            saveImage(it.value, uri)
+    private val otherSettingsGateway by inject<OtherSettingsGateway>()
+    private val appShellSettingsGateway by inject<AppShellSettingsGateway>()
+    private val isNightTheme: Boolean
+        get() = when (appShellSettingsGateway.currentSettings.themeMode) {
+            "1" -> false
+            "2" -> true
+            else -> sysConfiguration.isNightMode
         }
-    }
+    private var appliedDarkTheme: Boolean? = null
+    private val selectImageDir =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                ACache.get().put(imagePathKey, uri.toString())
+                saveImage(pendingSaveImage, uri)
+            }
+        }
+
+    private var pendingSaveImage: String? = null
 
     private lateinit var currentWebView: WebView
     private var source: BaseSource? = null
@@ -140,17 +167,74 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
     private var originOrientation: Int? = null
     private var needClearHistory = true
     private var isBasicJsInjected = false
+    private var webViewInsetsPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+    private var webViewWindowInsets: WindowInsets? = null
+    private val webViewLocation = IntArray(2)
+    private var webViewAppliedTop = -1
 
     override fun onAttach(context: Context) {
         super.onAttach(context)
-        currentWebView = WebView(context)
+        currentWebView = object : WebView(context) {
+            override fun dispatchApplyWindowInsets(insets: WindowInsets): WindowInsets {
+                // WebView M144's non-fullscreen safe areas require Android 10+.
+                // Keep older WebViews' Insets (including API 28 cutouts) untouched.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    return super.dispatchApplyWindowInsets(insets)
+                }
+                webViewWindowInsets = insets
+                getLocationInWindow(webViewLocation)
+                webViewAppliedTop = webViewLocation[1].coerceAtLeast(0)
+                // The sheet's offset and Material's padding already avoid this part
+                // of the top safe area. Preserve Chromium's own Insets listener.
+                super.dispatchApplyWindowInsets(insets.inset(0, webViewAppliedTop, 0, 0))
+                // Android 10 forwards a child's return value to its next sibling.
+                // Only the WebView should receive the adjusted Insets, not video.
+                return insets
+            }
+        }
         initWebViewBaseConfig()
     }
 
 
     override fun onStart() {
+        applyPreferredHeight()
         super.onStart()
         setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyPreferredHeight()
+    }
+
+    private fun applyPreferredHeight() {
+        val percent = heightPercent
+        if (percent == 0) return
+        val host = activity ?: return
+        val availableHeight = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = host.windowManager.currentWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+            )
+            metrics.bounds.height() - insets.top - insets.bottom
+        } else {
+            val decor = host.window.decorView
+            val insets = ViewCompat.getRootWindowInsets(decor)?.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            decor.height.takeIf { it > 0 }?.let { it - (insets?.top ?: 0) - (insets?.bottom ?: 0) }
+                ?: displayMetrics.heightPixels
+        }
+        val height = (availableHeight * (percent / 100f)).roundToInt().coerceAtLeast(1)
+        behavior?.apply {
+            isFitToContents = true
+            peekHeight = height
+            maxHeight = height
+            if (state == BottomSheetBehavior.STATE_HALF_EXPANDED) {
+                state = BottomSheetBehavior.STATE_EXPANDED
+            }
+        }
+        bottomSheet?.updateLayoutParams { this.height = ViewGroup.LayoutParams.MATCH_PARENT }
     }
 
     override fun show(manager: FragmentManager, tag: String?) {
@@ -163,20 +247,29 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
     }
 
     private fun setConfig(config: Config, first: Boolean = false) {
+        val followSourceHeight = heightPercent == 0
         behavior?.let { behavior ->
-            config.state?.let { behavior.state = it }
-            config.peekHeight?.let { behavior.peekHeight = it }
+            config.state?.let { state ->
+                behavior.state = if (!followSourceHeight && state == BottomSheetBehavior.STATE_HALF_EXPANDED) {
+                    BottomSheetBehavior.STATE_EXPANDED
+                } else {
+                    state
+                }
+            }
+            if (followSourceHeight) {
+                config.peekHeight?.let { behavior.peekHeight = it }
+                config.setHalfExpandedRatio?.let { behavior.setHalfExpandedRatio(it) }
+                config.setExpandedOffset?.let { behavior.setExpandedOffset(it) }
+                config.setFitToContents?.let { behavior.setFitToContents(it) }
+                config.maxHeight?.let { behavior.maxHeight = it }
+            }
             config.isHideable?.let { behavior.isHideable = it }
             config.skipCollapsed?.let { behavior.skipCollapsed = it }
-            config.setHalfExpandedRatio?.let { behavior.setHalfExpandedRatio(it) }
-            config.setExpandedOffset?.let { behavior.setExpandedOffset(it) }
-            config.setFitToContents?.let { behavior.setFitToContents(it) }
             config.isDraggable?.let { behavior.isDraggable = it }
             config.isDraggableOnNestedScroll?.let { behavior.isDraggableOnNestedScroll = it }
             config.significantVelocityThreshold?.let { behavior.significantVelocityThreshold = it }
             config.hideFriction?.let { behavior.hideFriction = it }
             config.maxWidth?.let { behavior.maxWidth = it }
-            config.maxHeight?.let { behavior.maxHeight = it }
             config.isGestureInsetBottomIgnored?.let { behavior.isGestureInsetBottomIgnored = it }
             config.setUpdateImportantForAccessibilityOnSiblings?.let {
                 behavior.setUpdateImportantForAccessibilityOnSiblings(it)
@@ -286,22 +379,24 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 }
             }
 
-            val dialogHeight = config.dialogHeight ?: if (first) -1 else null
-            dialogHeight?.let { height ->
-                params.height = height
-                hasChanged = true
-            }
-            config.heightPercentage?.let { percentage ->
-                if (percentage in 0.0..1.0) {
-                    val height = (displayMetrics.heightPixels * percentage).toInt()
+            if (followSourceHeight) {
+                val dialogHeight = config.dialogHeight ?: if (first) -1 else null
+                dialogHeight?.let { height ->
                     params.height = height
-                    if (config.peekHeight == null) {
-                        behavior?.peekHeight = height
-                    }
-                    if (config.maxHeight == null) {
-                        behavior?.maxHeight = height
-                    }
                     hasChanged = true
+                }
+                config.heightPercentage?.let { percentage ->
+                    if (percentage in 0.0..1.0) {
+                        val height = (displayMetrics.heightPixels * percentage).toInt()
+                        params.height = height
+                        if (config.peekHeight == null) {
+                            behavior?.peekHeight = height
+                        }
+                        if (config.maxHeight == null) {
+                            behavior?.maxHeight = height
+                        }
+                        hasChanged = true
+                    }
                 }
             }
             if (hasChanged) {
@@ -312,7 +407,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         config.responsiveBreakpoint?.let { breakpoint ->
             val screenWidth = displayMetrics.widthPixels
             if (screenWidth < breakpoint) {
-                behavior?.peekHeight = config.peekHeight ?: 300
+                if (followSourceHeight) behavior?.peekHeight = config.peekHeight ?: 300
                 config.widthPercentage?.let { percentage ->
                     if (percentage > 0.8f) {
                         val maxWidth = (screenWidth * 0.9).toInt()
@@ -320,7 +415,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                     }
                 }
             } else {
-                behavior?.peekHeight = config.peekHeight ?: 400
+                if (followSourceHeight) behavior?.peekHeight = config.peekHeight ?: 400
                 config.widthPercentage?.let { percentage ->
                     if (percentage < 0.6f) {
                         bottomSheet?.layoutParams?.width =
@@ -382,6 +477,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         super.onViewCreated(view, savedInstanceState)
         view.setBackgroundColor(0)
         binding.webViewContainer.addView(currentWebView)
+        observeWebViewInsets()
         observeAppTheme()
         lifecycleScope.launch(IO) {
             val args = arguments
@@ -419,6 +515,13 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                         setLongClickSaveImg()
                     }
                 }
+                // Resolve the source before parsing the URL or making the first request: both
+                // fetched and inline pages need its headers, login state and user agent.
+                source = appDb.bookSourceDao.getBookSource(sourceKey) ?: run {
+                    activity?.toastOnUi("no find bookSource")
+                    dismiss()
+                    return@launch
+                }
                 val analyzeUrl =
                     AnalyzeUrl(url, source = source, coroutineContext = coroutineContext)
                 val html = args.getString("html") ?: analyzeUrl.getStrResponseAwait().body
@@ -427,11 +530,6 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 }
                 preloadJs = args.getString("preloadJs")
                 val spliceHtml = buildSpliceHtml(html)
-                source = appDb.bookSourceDao.getBookSource(sourceKey) ?: run {
-                    activity?.toastOnUi("no find bookSource")
-                    dismiss()
-                    return@launch
-                }
                 val bookType = args.getInt("bookType", 0)
                 activity?.runOnUiThread {
                     initWebView(analyzeUrl.url, spliceHtml, analyzeUrl.headerMap, bookType)
@@ -468,6 +566,23 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             }
             false
         }
+    }
+
+    private fun observeWebViewInsets() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        webViewInsetsPreDrawListener = ViewTreeObserver.OnPreDrawListener {
+            val insets = webViewWindowInsets
+            if (insets != null && currentWebView.isShown) {
+                currentWebView.getLocationInWindow(webViewLocation)
+                if (webViewLocation[1].coerceAtLeast(0) != webViewAppliedTop) {
+                    // Dragging offsets an ancestor without dispatching new system Insets.
+                    // Always reuse the original values so repeated moves don't accumulate.
+                    currentWebView.dispatchApplyWindowInsets(insets)
+                }
+            }
+            true
+        }.also(currentWebView.viewTreeObserver::addOnPreDrawListener)
+        ViewCompat.requestApplyInsets(currentWebView)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -571,14 +686,18 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
     }
 
     private fun selectSaveFolder(webPic: String?) {
-        val default = arrayListOf<SelectItem<Int>>()
-        val path = ACache.get().getAsString(imagePathKey)
-        if (!path.isNullOrEmpty()) {
-            default.add(SelectItem(path, -1))
+        val lastPath = ACache.get().getAsString(imagePathKey)
+        val options = buildList {
+            if (!lastPath.isNullOrEmpty()) add(lastPath)
+            add(getString(R.string.sys_folder_picker))
         }
-        selectImageDir.launch {
-            otherActions = default
-            value = webPic
+        requireContext().selector(R.string.select_folder, options) { _, index ->
+            if (!lastPath.isNullOrEmpty() && index == 0) {
+                saveImage(webPic, lastPath.toUri())
+            } else {
+                pendingSaveImage = webPic
+                selectImageDir.launch(null)
+            }
         }
     }
 
@@ -610,6 +729,12 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
 
     override fun onDestroyView() {
         customWebViewCallback?.onCustomViewHidden()
+        webViewInsetsPreDrawListener?.let {
+            currentWebView.viewTreeObserver.removeOnPreDrawListener(it)
+        }
+        webViewInsetsPreDrawListener = null
+        webViewWindowInsets = null
+        webViewAppliedTop = -1
         binding.webViewContainer.removeView(currentWebView)
         currentWebView.removeAllViews()
         currentWebView.destroy()
@@ -631,7 +756,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
     }
 
-    override fun onNavigateToArticles(sortUrl: String?) {
+    override fun onNavigateToArticles(sortUrl: String?, origin: String?) {
     }
 
     @Suppress("unused")
@@ -727,7 +852,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
 
         override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-            if (!AppConfig.recordLog) return false
+            if (!otherSettingsGateway.currentSettings.recordLog) return false
             val source = source ?: return false
             val messageLevel = consoleMessage.messageLevel().name
             val message = consoleMessage.message()
@@ -739,6 +864,9 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
     }
 
+    // 该规则按 Java PSI 检查 WebViewClient 的构造调用，看不到 Kotlin 里的实现；
+    // 本类已实现 onRenderProcessGone（见下方 override）。
+    @SuppressLint("MissingOnRenderProcessGone")
     inner class CustomWebViewClient : WebViewClient() {
 
         override fun shouldOverrideUrlLoading(
@@ -765,8 +893,12 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
-            applyWebViewTheme(appliedDarkTheme ?: AppConfig.isNightTheme, force = true)
+            applyWebViewTheme(appliedDarkTheme ?: isNightTheme, force = true)
         }
+
+        // 渲染进程被系统回收时默认会连带杀掉宿主进程
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean =
+            view.handleRenderProcessGone()
 
         private fun shouldOverrideUrlLoading(url: Uri): Boolean {
             return when (url.scheme) {

@@ -1,6 +1,9 @@
 package io.legado.app.ui.book.read.sheet
 
 import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,17 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AlignHorizontalLeft
+import androidx.compose.material.icons.automirrored.filled.AlignHorizontalRight
+import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
+import androidx.compose.material.icons.automirrored.filled.Segment
 import androidx.compose.material.icons.filled.AlignHorizontalCenter
-import androidx.compose.material.icons.filled.AlignHorizontalLeft
-import androidx.compose.material.icons.filled.AlignHorizontalRight
 import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CleanHands
+import androidx.compose.material.icons.filled.Comment
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CopyAll
 import androidx.compose.material.icons.filled.FormatAlignJustify
 import androidx.compose.material.icons.filled.FormatColorText
-import androidx.compose.material.icons.filled.FormatIndentIncrease
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material.icons.filled.FormatSize
@@ -30,9 +35,9 @@ import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.Height
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LineWeight
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Segment
 import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Title
@@ -48,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,6 +68,7 @@ import io.legado.app.constant.ReadTipType
 import io.legado.app.data.repository.ReadSettingsRepository
 import io.legado.app.ui.book.read.ConfigUpdate
 import io.legado.app.ui.book.read.ReadBookIntent
+import io.legado.app.ui.book.read.ReadBookSheet
 import io.legado.app.ui.book.read.ReadSheetConfigUiState
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.AppSlider
@@ -82,6 +89,8 @@ import io.legado.app.ui.widget.components.settingItem.TinySliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.utils.getCompatColor
+import io.legado.app.utils.takePersistablePermissionSafely
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 
@@ -127,6 +136,8 @@ private fun FontWeightSetting(
         TinyDropdownSettingItem(
             title = stringResource(R.string.font_weight_text),
             selectedValue = if (isCustom) "-1" else value.toString(),
+            // 自定义时直接显示当前字重数值，而不是笼统的“自定义”
+            selectedDisplay = if (isCustom) sliderValue.toInt().toString() else null,
             displayEntries = arrayOf(
                 weightEntries[2],
                 weightEntries[0],
@@ -212,6 +223,7 @@ private fun PaddingSliders(
     bottom: Float,
     left: Float,
     right: Float,
+    maxValue: Float = 200f,
     onTopChange: (Float) -> Unit,
     onBottomChange: (Float) -> Unit,
     onLeftChange: (Float) -> Unit,
@@ -220,29 +232,29 @@ private fun PaddingSliders(
     TinySliderSettingItem(
         title = stringResource(R.string.padding_top),
         value = top,
-        valueRange = 0f..200f,
+        valueRange = 0f..maxValue,
         imageVector = Icons.Default.VerticalAlignTop,
         onValueChange = onTopChange,
     )
     TinySliderSettingItem(
         title = stringResource(R.string.padding_bottom),
         value = bottom,
-        valueRange = 0f..200f,
+        valueRange = 0f..maxValue,
         imageVector = Icons.Default.VerticalAlignBottom,
         onValueChange = onBottomChange,
     )
     TinySliderSettingItem(
         title = stringResource(R.string.padding_left),
         value = left,
-        valueRange = 0f..200f,
-        imageVector = Icons.Default.AlignHorizontalLeft,
+        valueRange = 0f..maxValue,
+        imageVector = Icons.AutoMirrored.Filled.AlignHorizontalLeft,
         onValueChange = onLeftChange,
     )
     TinySliderSettingItem(
         title = stringResource(R.string.padding_right),
         value = right,
-        valueRange = 0f..200f,
-        imageVector = Icons.Default.AlignHorizontalRight,
+        valueRange = 0f..maxValue,
+        imageVector = Icons.AutoMirrored.Filled.AlignHorizontalRight,
         onValueChange = onRightChange,
     )
 }
@@ -353,7 +365,7 @@ internal fun TypographyBodyTab(
             value = indentCount.toFloat(),
             valueRange = 0f..4f,
             steps = 3,
-            imageVector = Icons.Default.FormatIndentIncrease,
+            imageVector = Icons.AutoMirrored.Filled.FormatIndentIncrease,
             onValueChange = { value ->
                 indentCount = value.toInt()
                 onIntent(ReadBookIntent.UpdateConfig(ConfigUpdate.ParagraphIndent("　".repeat(indentCount))))
@@ -388,7 +400,7 @@ internal fun TypographyBodyTab(
             value = paragraphSpacing,
             valueRange = 0f..20f,
             steps = 19,
-            imageVector = Icons.Default.Segment,
+            imageVector = Icons.AutoMirrored.Filled.Segment,
             valueFormat = { (it / 10f).toString() },
             onValueChange = { value ->
                 paragraphSpacing = value
@@ -415,6 +427,16 @@ internal fun TypographyBodyTab(
             },
         )
 
+        // 段评组：打开阅读页自己的气泡切换面板（样式、强制开关、管理入口都在里面）
+        SectionTitle(title = stringResource(R.string.bubble_config))
+        TinyClickableSettingItem(
+            title = stringResource(R.string.bubble_config),
+            description = stringResource(R.string.bubble_config_entry_summary),
+            imageVector = Icons.Default.Comment,
+            onClick = {
+                onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.BubbleStyle))
+            },
+        )
     }
 }
 
@@ -438,9 +460,8 @@ internal fun TypographyTitleTab(
     var titleTopSpacing by remember(config.titleTopSpacing) { mutableIntStateOf(config.titleTopSpacing) }
     var titleBottomSpacing by remember(config.titleBottomSpacing) { mutableIntStateOf(config.titleBottomSpacing) }
 
-    var titleSize by remember(config.titleSize) {
-        mutableIntStateOf(config.titleSize)
-    }
+    var titleSize by remember(config.titleSize) { mutableIntStateOf(config.titleSize) }
+    var titleSizeRelative by remember(config.titleSizeRelative) { mutableStateOf(config.titleSizeRelative) }
 
     var showFlagDialog by remember { mutableStateOf(false) }
     var flagText by remember { mutableStateOf(titleSegFlag) }
@@ -478,15 +499,31 @@ internal fun TypographyTitleTab(
             },
         )
         TinySliderSettingItem(
-            title = stringResource(R.string.font_size),
+            // 相对模式直接编辑相对正文的偏移量（与旧 View 的计数器一致），绝对模式编辑绝对字号。
+            title = stringResource(
+                if (titleSizeRelative) R.string.title_size_offset else R.string.font_size,
+            ),
             value = titleSize.toFloat(),
-            valueRange = 8f..60f,
-            steps = 51,
+            valueRange = if (titleSizeRelative) 0f..60f else 1f..60f,
+            steps = if (titleSizeRelative) 59 else 58,
             imageVector = Icons.Default.FormatSize,
-            valueFormat = { "${it.toInt()}sp" },
+            valueFormat = { value ->
+                val size = value.toInt()
+                if (titleSizeRelative && size > 0) "+${size}sp" else "${size}sp"
+            },
             onValueChange = { value ->
                 titleSize = value.toInt()
                 onIntent(ReadBookIntent.UpdateConfig(ConfigUpdate.TitleSize(titleSize)))
+            },
+        )
+        TinySwitchSettingItem(
+            title = stringResource(R.string.title_size_relative),
+            description = stringResource(R.string.title_size_relative_desc),
+            checked = titleSizeRelative,
+            imageVector = Icons.Default.Link,
+            onCheckedChange = { value ->
+                titleSizeRelative = value
+                onIntent(ReadBookIntent.UpdateConfig(ConfigUpdate.TitleSizeRelative(value)))
             },
         )
 
@@ -517,7 +554,7 @@ internal fun TypographyTitleTab(
                 stringResource(R.string.split_title_by_regex),
             ),
             entryValues = arrayOf("0", "1", "2", "3"),
-            imageVector = Icons.Default.CallSplit,
+            imageVector = Icons.AutoMirrored.Filled.CallSplit,
             onValueChange = {
                 titleSegType = it.toInt()
                 onIntent(ReadBookIntent.UpdateConfig(ConfigUpdate.TitleSegType(titleSegType)))
@@ -689,7 +726,7 @@ internal fun TypographyHeaderTab(
             value = headerLeft,
             tipNames = tipNames,
             tipValues = tipValues,
-            imageVector = Icons.Default.AlignHorizontalLeft,
+            imageVector = Icons.AutoMirrored.Filled.AlignHorizontalLeft,
             onValueChange = { onTipChange(CustomTipTarget.HEADER_LEFT, it) },
         )
         TipPositionDropdown(
@@ -705,7 +742,7 @@ internal fun TypographyHeaderTab(
             value = headerRight,
             tipNames = tipNames,
             tipValues = tipValues,
-            imageVector = Icons.Default.AlignHorizontalRight,
+            imageVector = Icons.AutoMirrored.Filled.AlignHorizontalRight,
             onValueChange = { onTipChange(CustomTipTarget.HEADER_RIGHT, it) },
         )
 
@@ -805,7 +842,7 @@ internal fun TypographyFooterTab(
             value = footerLeft,
             tipNames = tipNames,
             tipValues = tipValues,
-            imageVector = Icons.Default.AlignHorizontalLeft,
+            imageVector = Icons.AutoMirrored.Filled.AlignHorizontalLeft,
             onValueChange = { onTipChange(CustomTipTarget.FOOTER_LEFT, it) },
         )
         TipPositionDropdown(
@@ -821,7 +858,7 @@ internal fun TypographyFooterTab(
             value = footerRight,
             tipNames = tipNames,
             tipValues = tipValues,
-            imageVector = Icons.Default.AlignHorizontalRight,
+            imageVector = Icons.AutoMirrored.Filled.AlignHorizontalRight,
             onValueChange = { onTipChange(CustomTipTarget.FOOTER_RIGHT, it) },
         )
 
@@ -946,6 +983,7 @@ internal fun TypographyMarginTab(
             1 -> PaddingSliders(
                 top = headerPaddingTop, bottom = headerPaddingBottom,
                 left = headerPaddingLeft, right = headerPaddingRight,
+                maxValue = 300f,
                 onTopChange = {
                     headerPaddingTop = it
                     onIntent(ReadBookIntent.UpdateConfig(ConfigUpdate.HeaderPaddingTop(it.toInt())))
@@ -967,6 +1005,7 @@ internal fun TypographyMarginTab(
             else -> PaddingSliders(
                 top = footerPaddingTop, bottom = footerPaddingBottom,
                 left = footerPaddingLeft, right = footerPaddingRight,
+                maxValue = 300f,
                 onTopChange = {
                     footerPaddingTop = it
                     onIntent(ReadBookIntent.UpdateConfig(ConfigUpdate.FooterPaddingTop(it.toInt())))
@@ -1136,6 +1175,20 @@ private fun TypographyFontSelectSheet(
     onDismiss: () -> Unit,
 ) {
     val readSettingsRepository: ReadSettingsRepository = koinInject()
+    val fontFolderContext = LocalContext.current
+    val fontFolderScope = rememberCoroutineScope()
+    val fontFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        uri?.let {
+            // 少数 ROM 的文件选择器不给可持久化授权，则本次选择只在本次进程内有效
+            it.takePersistablePermissionSafely(
+                fontFolderContext,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+            fontFolderScope.launch { readSettingsRepository.setFontFolder(it.toString()) }
+        }
+    }
     val preferences by readSettingsRepository.preferences.collectAsStateWithLifecycle(
         initialValue = null
     )
@@ -1157,7 +1210,7 @@ private fun TypographyFontSelectSheet(
         onDismissRequest = onDismiss,
         onSelectFont = onSelectFont,
         onSelectSystemTypeface = onSelectSystemTypeface,
-        onOpenFolderPicker = { /* handled by FontSelectSheet internally */ },
+        onOpenFolderPicker = { fontFolderLauncher.launch(null) },
         systemTypefaces = systemTypefaces,
     )
 }

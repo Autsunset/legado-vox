@@ -1,25 +1,14 @@
 package io.legado.app.ui.book.read.sheet
 
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
@@ -29,172 +18,36 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.SheetValue.Expanded
-import androidx.compose.material3.SheetValue.Hidden
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
-import io.legado.app.domain.model.PlaybackTimer
+import io.legado.app.domain.model.settings.ReadAloudTimerMode
+import io.legado.app.domain.model.readaloud.ReadAloudSpeedLimit
 import io.legado.app.ui.book.read.ReadBookIntent
 import io.legado.app.ui.book.read.ReadBookUiState
-import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerIntent
-import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerScreenContent
-import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerUiState
 import io.legado.app.ui.theme.LegadoTheme
-import io.legado.app.ui.theme.ProvideAppDensity
-import io.legado.app.ui.theme.ProvideThemeOverride
-import io.legado.app.ui.theme.ThemeOverrideState
-import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
-import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
-import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
+import io.legado.app.ui.widget.components.text.AppText
 
-enum class ReadAloudPage {
-    Config,
-    Player,
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ReadAloudScreen(
-    page: ReadAloudPage?,
-    state: ReadBookUiState,
-    playerState: ReadAloudPlayerUiState,
-    playerTheme: ThemeOverrideState?,
-    onIntent: (ReadBookIntent) -> Unit,
-    onPlayerIntent: (ReadAloudPlayerIntent) -> Unit,
-    onDismissRequest: () -> Unit,
-) {
-    val sheetState = rememberBottomSheetState(
-        initialValue = Hidden,
-        enabledValues = setOf(Hidden, Expanded),
-    )
-    var backProgress by remember { mutableFloatStateOf(0f) }
-    val predictiveBackOffset = with(LocalDensity.current) { 120.dp.toPx() }
-    var configParentIsPlayer by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(page) {
-        when (page) {
-            ReadAloudPage.Player -> configParentIsPlayer = true
-            null -> configParentIsPlayer = false
-            ReadAloudPage.Config -> Unit
-        }
-    }
-    val returnFromConfig = {
-        if (configParentIsPlayer) {
-            onIntent(
-                ReadBookIntent.ShowSheet(
-                    io.legado.app.ui.book.read.ReadBookSheet.ReadAloudPlayer
-                )
-            )
-        } else {
-            onIntent(ReadBookIntent.OpenClassicReadAloudControls)
-        }
-    }
-    // Keep settings in the navigation window so child transitions are not hidden by a dialog.
-    AnimatedVisibility(
-        visible = page == ReadAloudPage.Config,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(160)),
-    ) {
-        ProvideAppDensity {
-            BackHandler(enabled = page == ReadAloudPage.Config, onBack = returnFromConfig)
-            AppScaffold(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        // Own hit testing in card gaps without consuming child gestures.
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent()
-                            }
-                        }
-                    },
-                topBar = {
-                    GlassMediumFlexibleTopAppBar(
-                        title = stringResource(R.string.aloud_config),
-                        navigationIcon = { TopBarNavigationButton(onClick = returnFromConfig) },
-                    )
-                },
-            ) { paddingValues ->
-                ReadAloudConfigContent(
-                    state = state,
-                    playerState = playerState,
-                    onIntent = onIntent,
-                    onPlayerIntent = onPlayerIntent,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(horizontal = 16.dp),
-                )
-            }
-        }
-    }
-    if (page == ReadAloudPage.Player) {
-        ModalBottomSheet(
-            onDismissRequest = onDismissRequest,
-            sheetState = sheetState,
-            modifier = Modifier.fillMaxSize()
-                .graphicsLayer { translationY = backProgress * predictiveBackOffset },
-            shape = RectangleShape,
-            sheetMaxWidth = Dp.Unspecified,
-            containerColor = Color.Transparent,
-            contentColor = LegadoTheme.colorScheme.onSurface,
-            contentWindowInsets = {
-                WindowInsets(0, 0, 0, 0)
-            },
-            dragHandle = null,
-            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
-        ) {
-            ProvideAppDensity {
-                PredictiveBackHandler { progress ->
-                    try {
-                        progress.collect { event ->
-                            backProgress = event.progress
-                        }
-                        sheetState.hide()
-                        onDismissRequest()
-                    } finally {
-                        backProgress = 0f
-                    }
-                }
-                ProvideThemeOverride(playerTheme) {
-                    ReadAloudPlayerScreenContent(
-                        state = playerState,
-                        onIntent = onPlayerIntent,
-                        onBack = onDismissRequest,
-                    )
-                }
-            }
-        }
-    }
-}
-
+/**
+ * 经典朗读控制面板的内容。
+ *
+ * 它自身不是弹层：宿主提供层级与动画。阅读界面用 `AppModalBottomSheet` 承载
+ * （保留自下而上的进出动画与下拉关闭手势），因此不会再被塞进阅读菜单的一页里。
+ */
 @Composable
 fun ReadAloudContent(
     state: ReadBookUiState,
@@ -204,11 +57,19 @@ fun ReadAloudContent(
     onGoToBackground: () -> Unit,
     onOpenMainMenu: () -> Unit,
     onShowReadAloudConfig: () -> Unit,
+    onShowTimerSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val timerMinute = state.readAloudTtsTimer
     val ttsSpeechRate = state.readAloudTtsSpeechRate
-    var timerMenuExpanded by remember { mutableStateOf(false) }
+    val speedMax = ReadAloudSpeedLimit.sliderMax(state.readAloudMaxPlaybackSpeed)
+    val speedValue = ttsSpeechRate.coerceIn(0, speedMax)
+    var speechRatePreview by remember(speedValue, speedMax) {
+        mutableFloatStateOf(speedValue.toFloat())
+    }
+    // 总音量同样只在松手时提交：拖动中每像素写 prefs 并回灌会让滑块来回跳
+    var bgmVolumePreview by remember(state.bgmVolume) {
+        mutableFloatStateOf(state.bgmVolume * 100f)
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -251,15 +112,10 @@ fun ReadAloudContent(
 
         Spacer(Modifier.height(12.dp))
 
-        TinySliderSettingItem(
+        TinyClickableSettingItem(
             title = stringResource(R.string.set_timer),
-            description = stringResource(R.string.timer_m, timerMinute),
-            value = timerMinute.toFloat(),
-            valueRange = PlaybackTimer.MIN_MINUTES.toFloat()..PlaybackTimer.MAX_MINUTES.toFloat(),
-            steps = PlaybackTimer.MAX_MINUTES - PlaybackTimer.MIN_MINUTES - 1,
-            onValueChange = {
-                onIntent(ReadBookIntent.SetReadAloudTtsTimer(it.toInt()))
-            },
+            description = readAloudTimerSummary(state),
+            onClick = onShowTimerSettings,
         )
 
         Spacer(Modifier.height(8.dp))
@@ -273,28 +129,6 @@ fun ReadAloudContent(
                 text = stringResource(R.string.previous_chapter),
                 modifier = Modifier.weight(1f),
             )
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                MediumTonalButton(
-                    onClick = { timerMenuExpanded = true },
-                    icon = Icons.Default.Alarm,
-                    contentDescription = stringResource(R.string.timer_m, timerMinute),
-                )
-                RoundDropdownMenu(
-                    expanded = timerMenuExpanded,
-                    onDismissRequest = { timerMenuExpanded = false },
-                ) {
-                    listOf(0, 5, 10, 15, 30, 60, 90).forEach { minute ->
-                        RoundDropdownMenuItem(
-                            text = stringResource(R.string.timer_m, minute),
-                            isSelected = minute == timerMinute,
-                            onClick = {
-                                onIntent(ReadBookIntent.SetReadAloudTtsTimer(minute))
-                                timerMenuExpanded = false
-                            },
-                        )
-                    }
-                }
-            }
             MediumTonalButton(
                 onClick = { onIntent(ReadBookIntent.ReadAloudNextChapter) },
                 text = stringResource(R.string.next_chapter),
@@ -304,6 +138,24 @@ fun ReadAloudContent(
 
         Spacer(Modifier.height(12.dp))
 
+        // 多角色朗读 / 多角色分配 / 背景音乐分配 / 人物配音 / 本章背景音乐 / AI 场景分配
+        // 都是「一次性设定」的入口，统一收进朗读设置卡片「引擎与音色」，控制面板只留
+        // 播放中随时要拧的总音量，避免这里堆一排半用不上的开关。
+        //
+        // 总音量：朗读设置里的这一根是「背景音乐相对人声整体多响」，
+        // 与配乐库每条曲子的音量、段内音量相乘
+        TinySliderSettingItem(
+            title = stringResource(R.string.cast_bgm_master_volume),
+            value = state.bgmVolume * 100f,
+            valueRange = 0f..100f,
+            steps = 19,
+            valueFormat = { "${it.toInt()}%" },
+            onValueChange = { bgmVolumePreview = it },
+            onValueChangeFinished = {
+                onIntent(ReadBookIntent.SetBgmVolume(bgmVolumePreview / 100f))
+            },
+        )
+        Spacer(Modifier.height(12.dp))
         TinySwitchSettingItem(
             title = stringResource(R.string.flow_sys),
             checked = state.readAloudTtsFollowSys,
@@ -314,12 +166,19 @@ fun ReadAloudContent(
 
         TinySliderSettingItem(
             title = stringResource(R.string.read_aloud_speed),
-            value = ttsSpeechRate.toFloat(),
-            valueRange = 0f..80f,
-            steps = 79,
+            description = stringResource(R.string.read_aloud_speed_summary),
+            value = speedValue.toFloat(),
+            valueRange = 0f..speedMax.toFloat(),
+            steps = speedMax - 1,
             enabled = !state.readAloudTtsFollowSys,
-            onValueChange = {
-                onIntent(ReadBookIntent.SetReadAloudTtsSpeechRate(it.toInt()))
+            // 拖动中写设置会与外部 value 回流打架（滑块来回跳），松手才提交
+            onValueChange = { speechRatePreview = it },
+            onValueChangeFinished = {
+                onIntent(
+                    ReadBookIntent.SetReadAloudTtsSpeechRate(
+                        speechRatePreview.toInt().coerceAtMost(speedMax)
+                    )
+                )
             },
         )
 
@@ -358,6 +217,22 @@ fun ReadAloudContent(
     }
 }
 
+/**
+ * 定时入口的摘要：按当前模式显示剩余分钟或剩余章数，未开启显示「关闭」。
+ */
+@Composable
+private fun readAloudTimerSummary(state: ReadBookUiState): String = when {
+    state.readAloudTimerMode == ReadAloudTimerMode.Chapter.storageValue &&
+            state.readAloudTimerChapters > 0 ->
+        stringResource(R.string.timer_chapters, state.readAloudTimerChapters)
+
+    state.readAloudTimerMode == ReadAloudTimerMode.Minute.storageValue &&
+            state.readAloudTtsTimer > 0 ->
+        stringResource(R.string.timer_m, state.readAloudTtsTimer)
+
+    else -> stringResource(R.string.close)
+}
+
 @Composable
 private fun ActionButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -373,9 +248,16 @@ private fun ActionButton(
             contentDescription = label,
         )
         Spacer(Modifier.height(4.dp))
-        Text(
+        AppText(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = LegadoTheme.typography.labelSmall,
+            // 下方文字与按钮的 contentDescription 重复，清掉语义只留按钮一个焦点，
+            // 避免“设置/后台”这类入口被朗读两遍。
+            modifier = Modifier.clearAndSetSemantics { },
+            // 底栏有五个入口，标签在窄屏上会换行；单行 + 省略号保证按钮行高一致
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }

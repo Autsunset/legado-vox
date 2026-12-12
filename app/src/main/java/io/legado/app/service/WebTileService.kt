@@ -57,19 +57,11 @@ class WebTileService : TileService() {
         super.onClick()
         if (WebService.isRun) {
             WebService.stop(this)
+        } else if (!LocalNetworkAccess.isGranted(this)) {
+            // TileService 无法发起运行时权限申请，转到宿主 Activity 申请并补启服务
+            openInApp()
         } else {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                if (!LocalNetworkAccess.isGranted(this)) {
-                    startActivityAndCollapse(
-                        PendingIntent.getActivity(
-                            this,
-                            0,
-                            MainIntent.createWebServiceLocalNetworkIntent(this),
-                            PendingIntent.FLAG_IMMUTABLE
-                        )
-                    )
-                    return
-                }
                 val dialog = Dialog(this, R.style.AppTheme_Transparent)
                 dialog.setOnShowListener {
                     try {
@@ -88,6 +80,20 @@ class WebTileService : TileService() {
                 WebService.start(this)
             }
         }
+    }
+
+    private fun openInApp() {
+        // 本地网络权限只在 Android 17 (API 37) 及以上才会缺失，此处必然满足 API 34 要求；
+        // 低版本不做处理，避免调用已废弃且对 targetSdk 34+ 抛异常的 Intent 重载。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        startActivityAndCollapse(
+            PendingIntent.getActivity(
+                this,
+                0,
+                MainIntent.createWebServiceLocalNetworkIntent(this),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+        )
     }
 
 }

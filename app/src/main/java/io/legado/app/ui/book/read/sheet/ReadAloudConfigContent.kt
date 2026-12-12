@@ -1,7 +1,6 @@
 package io.legado.app.ui.book.read.sheet
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -10,6 +9,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,17 +21,30 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.constant.ReadAloudBgMode
-import io.legado.app.ui.book.read.ReadAloudConfigTab
+import io.legado.app.domain.model.AiReasoningLevel
+import io.legado.app.domain.model.readaloud.ReadAloudContentSplitSetting
+import io.legado.app.domain.model.readaloud.ReadAloudSplitSymbol
+import io.legado.app.domain.model.settings.ReadAloudContentSplitMode
+import io.legado.app.feature.readaloud.battery.ReadAloudBatteryOptimizationRoute
+import io.legado.app.feature.readaloud.overlay.ReadAloudOverlayPermissionRoute
+import io.legado.app.ui.book.read.ReadAloudSubPage
 import io.legado.app.ui.book.read.ReadBookIntent
+import io.legado.app.ui.book.read.ReadBookSheet
 import io.legado.app.ui.book.read.ReadBookUiState
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerIntent
 import io.legado.app.ui.book.readaloud.player.ReadAloudPlayerUiState
+import io.legado.app.ui.widget.components.SectionTitle
+import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.settingItem.SliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
+import io.legado.app.ui.widget.components.settingItem.TinySettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.tabRow.CardTabRow
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @Composable
 fun ReadAloudConfigContent(
@@ -36,49 +53,65 @@ fun ReadAloudConfigContent(
     onIntent: (ReadBookIntent) -> Unit,
     onPlayerIntent: (ReadAloudPlayerIntent) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * true 表示内容被整页宿主承载，数值项就地铺开成滑块；
+     * false（默认）表示宿主是卡片弹层，数值项继续打开选择器弹层。
+     */
+    asPage: Boolean = false,
+    /**
+     * 卡片停在哪个 tab（0=常规，1=引擎与音色，2=角色与配乐）。宿主是窗口级浮层时这份状态
+     * 必须存在浮层外面：压进整屏页（引擎与音色 / 角色与配乐里那几个跳转项）会把这层
+     * composition 拆掉，`rememberPagerState` 的初值回到 0，用户看到的就是「从子项进去、
+     * 回来落在常规」。
+     */
+    selectedTab: Int = 0,
+    onTabSelected: (Int) -> Unit = {},
+    /**
+     * 是否展示「本章背景音乐 / AI 识别背景音乐」这两个正文内浮层入口。
+     *
+     * 它们发出的意图由阅读器 ViewModel 的分配域处理，听书播放页是 Activity 级浮层、
+     * 没有这套宿主，传 false 以免留下点了没反应的死入口。
+     */
+    bgmSceneActionsEnabled: Boolean = true,
 ) {
-    val pagerState = rememberPagerState(
-        initialPage = state.readAloudConfigTab.ordinal,
-        pageCount = { ReadAloudConfigTab.entries.size },
-    )
-    LaunchedEffect(state.readAloudConfigTab) {
-        if (pagerState.currentPage != state.readAloudConfigTab.ordinal) {
-            pagerState.animateScrollToPage(state.readAloudConfigTab.ordinal)
-        }
+    val pagerState = rememberPagerState(initialPage = selectedTab, pageCount = { 3 })
+    val scope = rememberCoroutineScope()
+    // 双向：宿主给的 tab 推着 pager 走（弹层重建后停在原页），滑页/点 tab 再写回宿主
+    LaunchedEffect(selectedTab) {
+        if (pagerState.currentPage != selectedTab) pagerState.scrollToPage(selectedTab)
     }
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }
+        snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
-            .collect { page ->
-                ReadAloudConfigTab.entries.getOrNull(page)?.let { tab ->
-                    onIntent(ReadBookIntent.SelectReadAloudConfigTab(tab))
-                }
-            }
+            .collect(onTabSelected)
     }
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         CardTabRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
             tabTitles = listOf(
                 stringResource(R.string.read_aloud_settings_general_tab),
                 stringResource(R.string.read_aloud_settings_voice_tab),
+                stringResource(R.string.read_aloud_settings_casting_tab),
             ),
             selectedTabIndex = pagerState.currentPage,
             onTabSelected = { page ->
-                ReadAloudConfigTab.entries.getOrNull(page)?.let { tab ->
-                    onIntent(ReadBookIntent.SelectReadAloudConfigTab(tab))
-                }
+                scope.launch { pagerState.animateScrollToPage(page) }
             }
         )
         HorizontalPager(
             state = pagerState,
             verticalAlignment = Alignment.Top,
+            // 页数不多，手势频繁停在边界；保留平台 stretch 过冲会在松手后反向回弹。
+            overscrollEffect = null,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f, fill = false),
         ) { page ->
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(top = 8.dp, bottom = 16.dp),
             ) {
@@ -111,6 +144,15 @@ fun ReadAloudConfigContent(
                         ),
                         onValueChange = { onPlayerIntent(ReadAloudPlayerIntent.SetBgMode(it.toInt())) },
                     )
+                    // 与阅读器的「标题位置=隐藏」互不影响：那边管正文渲染，这边管朗读队列
+                    TinySwitchSettingItem(
+                        title = stringResource(R.string.read_aloud_chapter_title),
+                        description = stringResource(R.string.read_aloud_chapter_title_summary),
+                        checked = state.readChapterTitle,
+                        onCheckedChange = {
+                            onIntent(ReadBookIntent.SetReadChapterTitle(it))
+                        },
+                    )
                     TinySwitchSettingItem(
                         title = stringResource(R.string.show_read_aloud_capsule),
                         description = stringResource(R.string.show_read_aloud_capsule_summary),
@@ -120,12 +162,23 @@ fun ReadAloudConfigContent(
                         },
                     )
                     if (state.showReadAloudCapsule) {
+                        ReadAloudOverlayPermissionRoute()
                         TinySwitchSettingItem(
                             title = stringResource(R.string.capsule_auto_collapse),
                             description = stringResource(R.string.capsule_auto_collapse_summary),
                             checked = state.capsuleAutoCollapse,
                             onCheckedChange = {
                                 onIntent(ReadBookIntent.SetCapsuleAutoCollapse(it))
+                            },
+                        )
+                        // 胶囊的圆角/背景/头像形状：只在胶囊开着时才有意义，跟着上面的开关一起出现
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.capsule_style_title),
+                            description = stringResource(R.string.capsule_style_hub_summary),
+                            onClick = {
+                                onIntent(
+                                    ReadBookIntent.OpenReadAloudSubPage(ReadAloudSubPage.CapsuleStyle)
+                                )
                             },
                         )
                     }
@@ -155,6 +208,15 @@ fun ReadAloudConfigContent(
                         },
                     )
                     TinySwitchSettingItem(
+                        title = stringResource(R.string.read_aloud_keep_on_exit),
+                        description = stringResource(R.string.read_aloud_keep_on_exit_summary),
+                        checked = state.readAloudKeepOnExit,
+                        onCheckedChange = {
+                            onIntent(ReadBookIntent.SetReadAloudKeepOnExit(it))
+                        },
+                    )
+                    ReadAloudBatteryOptimizationRoute()
+                    TinySwitchSettingItem(
                         title = stringResource(R.string.pref_media_button_per_next),
                         description = stringResource(R.string.pref_media_button_per_next_summary),
                         checked = state.readAloudMediaButtonPerNext,
@@ -163,11 +225,11 @@ fun ReadAloudConfigContent(
                         },
                     )
                     TinySwitchSettingItem(
-                        title = stringResource(R.string.read_aloud_by_page),
-                        description = stringResource(R.string.read_aloud_by_page_summary),
-                        checked = state.readAloudByPage,
+                        title = stringResource(R.string.read_aloud_android_media_control),
+                        description = stringResource(R.string.read_aloud_android_media_control_summary),
+                        checked = state.readAloudAndroidMediaControl,
                         onCheckedChange = {
-                            onIntent(ReadBookIntent.SetReadAloudByPage(it))
+                            onIntent(ReadBookIntent.SetReadAloudAndroidMediaControl(it))
                         },
                     )
                     TinySwitchSettingItem(
@@ -191,22 +253,121 @@ fun ReadAloudConfigContent(
                         description = stringResource(R.string.reset_read_aloud_capsule_position_summary),
                         onClick = { onIntent(ReadBookIntent.ResetReadAloudCapsulePosition) },
                     )
-                } else {
+                } else if (page == 1) {
+                    // 引擎与音色：语音从哪来、正文怎么切分。控制面板里原有的多角色、人物配音、
+                    // 配乐入口都已收进朗读设置，这里留在「引擎与音色」「角色与配乐」两个 tab，
+                    // 用户不必在正文和朗读设置之间来回找同一个开关。
+                    SectionTitle(stringResource(R.string.read_aloud_section_engine))
                     TinyClickableSettingItem(
                         title = stringResource(R.string.read_aloud_engines_and_voices),
                         description = stringResource(R.string.read_aloud_engines_and_voices_summary),
                         onClick = { onIntent(ReadBookIntent.OpenTtsEnginesAndVoices) },
                     )
                     TinyClickableSettingItem(
+                        title = stringResource(R.string.sys_tts_config),
+                        onClick = { onIntent(ReadBookIntent.OpenSystemTtsSettings) },
+                    )
+                    TinyClickableSettingItem(
                         title = stringResource(R.string.tts_cache_manage),
                         description = stringResource(R.string.tts_cache_manage_summary),
                         onClick = { onIntent(ReadBookIntent.OpenTtsCache) },
                     )
-                    TinyClickableSettingItem(
-                        title = stringResource(R.string.read_aloud_character_casting),
-                        description = stringResource(R.string.book_voice_casting_entry_summary),
-                        onClick = { onIntent(ReadBookIntent.OpenBookVoiceCasting) },
+                    TinySwitchSettingItem(
+                        title = stringResource(R.string.vox_tts_context),
+                        description = stringResource(R.string.vox_tts_context_summary),
+                        checked = state.ttsContextEnabled,
+                        onCheckedChange = { onIntent(ReadBookIntent.SetTtsContextEnabled(it)) },
                     )
+                    ReadAloudNumberSliderItem(
+                        title = stringResource(R.string.vox_tts_buffer),
+                        description = stringResource(R.string.vox_tts_buffer_summary, state.ttsBufferPages),
+                        value = state.ttsBufferPages,
+                        defaultValue = 2,
+                        valueRange = 1f..20f,
+                        onValueChange = { onIntent(ReadBookIntent.SetTtsBufferPages(it)) },
+                    )
+                    ReadAloudNumberSliderItem(
+                        title = stringResource(R.string.vox_tts_chunk),
+                        description = stringResource(R.string.vox_tts_chunk_summary, state.ttsChunkChars),
+                        value = state.ttsChunkChars,
+                        defaultValue = 600,
+                        valueRange = 180f..1800f,
+                        onValueChange = { onIntent(ReadBookIntent.SetTtsChunkChars(it)) },
+                    )
+                    if (asPage) {
+                        // 整页宿主自己就是一层，数值项直接铺开成滑块：
+                        // 再叠一层选择器 sheet 会重新引入「sheet 套 sheet」的层级问题。
+                        ReadAloudNumberSliderItem(
+                            title = stringResource(R.string.read_aloud_preload),
+                            description = stringResource(
+                                R.string.read_aloud_preload_summary, state.preDownloadNum,
+                            ),
+                            value = state.preDownloadNum,
+                            defaultValue = 10,
+                            valueRange = 0f..100f,
+                            onValueChange = { onIntent(ReadBookIntent.ApplyPreDownloadNum(it)) },
+                        )
+                        ReadAloudNumberSliderItem(
+                            title = stringResource(R.string.tts_pre_synthesis_concurrency),
+                            description = stringResource(
+                                R.string.tts_pre_synthesis_concurrency_summary,
+                                state.preSynthesisConcurrency,
+                            ),
+                            value = state.preSynthesisConcurrency,
+                            defaultValue = 3,
+                            valueRange = 1f..8f,
+                            onValueChange = {
+                                onIntent(ReadBookIntent.ApplyPreSynthesisConcurrency(it))
+                            },
+                        )
+                        ReadAloudNumberSliderItem(
+                            title = stringResource(R.string.tts_paragraph_interval),
+                            description = stringResource(
+                                R.string.tts_paragraph_interval_summary,
+                                state.readAloudParagraphInterval,
+                            ),
+                            value = state.readAloudParagraphInterval,
+                            defaultValue = 100,
+                            valueRange = 0f..5000f,
+                            onValueChange = { onIntent(ReadBookIntent.ApplyParagraphInterval(it)) },
+                        )
+                        ReadAloudNumberSliderItem(
+                            title = stringResource(R.string.audio_cache_clean_time),
+                            description = stringResource(
+                                R.string.audio_cache_clean_time_summary,
+                                state.audioCacheCleanTime,
+                            ),
+                            value = state.audioCacheCleanTime,
+                            defaultValue = 10,
+                            valueRange = 0f..10080f,
+                            onValueChange = { onIntent(ReadBookIntent.ApplyAudioCacheCleanTime(it)) },
+                        )
+                    } else {
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.read_aloud_preload),
+                            onClick = { onIntent(ReadBookIntent.OpenPreDownloadNumPicker) },
+                        )
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.tts_pre_synthesis_concurrency),
+                            onClick = {
+                                onIntent(ReadBookIntent.OpenPreSynthesisConcurrencyPicker)
+                            },
+                        )
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.tts_paragraph_interval),
+                            onClick = { onIntent(ReadBookIntent.OpenParagraphIntervalPicker) },
+                        )
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.audio_cache_clean_time),
+                            onClick = { onIntent(ReadBookIntent.OpenCacheCleanTimePicker) },
+                        )
+                    }
+                    TinyClickableSettingItem(
+                        title = stringResource(R.string.clear_cache),
+                        onClick = { onIntent(ReadBookIntent.ClearTtsCache) },
+                    )
+
+                    SectionTitle(stringResource(R.string.read_aloud_section_analysis))
                     TinyDropdownSettingItem(
                         title = stringResource(R.string.speech_analysis_mode),
                         selectedValue = state.speechAnalysisMode,
@@ -223,6 +384,98 @@ fun ReadAloudConfigContent(
                         },
                         onValueChange = { onIntent(ReadBookIntent.SetSpeechAnalysisMode(it)) },
                     )
+                    TinyDropdownSettingItem(
+                        title = stringResource(R.string.speech_analysis_reasoning_level),
+                        selectedValue = state.speechAnalysisReasoningLevel,
+                        displayEntries = arrayOf(
+                            stringResource(R.string.ai_thinking_off),
+                            stringResource(R.string.ai_thinking_auto),
+                            stringResource(R.string.ai_reasoning_level_low),
+                            stringResource(R.string.ai_reasoning_level_medium),
+                            stringResource(R.string.ai_reasoning_level_high),
+                            stringResource(R.string.ai_reasoning_level_xhigh),
+                            stringResource(R.string.ai_reasoning_level_max),
+                        ),
+                        entryValues = AiReasoningLevel.entries
+                            .map { it.storageValue }
+                            .toTypedArray(),
+                        description = stringResource(
+                            R.string.speech_analysis_reasoning_level_summary
+                        ),
+                        onValueChange = {
+                            onIntent(ReadBookIntent.SetSpeechAnalysisReasoningLevel(it))
+                        },
+                    )
+                    TinyDropdownSettingItem(
+                        title = stringResource(R.string.read_aloud_content_split_mode),
+                        selectedValue = state.readAloudContentSplitMode,
+                        displayEntries = arrayOf(
+                            stringResource(R.string.read_aloud_content_split_default),
+                            stringResource(R.string.read_aloud_content_split_paragraph),
+                            stringResource(R.string.read_aloud_content_split_page),
+                            stringResource(R.string.read_aloud_content_split_symbols),
+                        ),
+                        entryValues = ReadAloudContentSplitMode.entries
+                            .map { it.storageValue }
+                            .toTypedArray(),
+                        description = when (state.readAloudContentSplitMode) {
+                            ReadAloudContentSplitMode.Paragraph.storageValue ->
+                                stringResource(R.string.read_aloud_content_split_paragraph_summary)
+
+                            ReadAloudContentSplitMode.Page.storageValue ->
+                                stringResource(R.string.read_aloud_content_split_page_summary)
+
+                            ReadAloudContentSplitMode.Symbols.storageValue ->
+                                stringResource(R.string.read_aloud_content_split_symbols_summary)
+
+                            else ->
+                                stringResource(R.string.read_aloud_content_split_default_summary)
+                        },
+                        onValueChange = { value ->
+                            onIntent(
+                                ReadBookIntent.SetReadAloudContentSplitMode(
+                                    ReadAloudContentSplitSetting.encode(
+                                        mode = ReadAloudContentSplitMode.fromStorage(value),
+                                        symbols = state.readAloudContentSplitSymbols
+                                            .mapNotNull { it.firstOrNull() }
+                                            .ifEmpty { ReadAloudSplitSymbol.sentenceEnds },
+                                    )
+                                )
+                            )
+                        },
+                    )
+                    if (state.readAloudContentSplitMode ==
+                        ReadAloudContentSplitMode.Symbols.storageValue
+                    ) {
+                        // 未显式保存过标点时实际生效的是默认句末标点，界面必须显示同一集合，
+                        // 否则勾选框全空、朗读却仍按句末标点切分。
+                        val selected = state.readAloudContentSplitSymbols
+                            .mapNotNull { it.firstOrNull() }
+                            .toSet()
+                            .ifEmpty { ReadAloudSplitSymbol.sentenceEnds }
+                        ContentSplitSymbolSettingItem(
+                            selectedSymbols = selected.map(Char::toString).toImmutableSet(),
+                            onToggle = { symbol, checked ->
+                                // 至少保留一个标点：全部取消会让「按符号」退化成整段
+                                val next = if (checked) selected + symbol else selected - symbol
+                                if (next.isNotEmpty()) {
+                                    onIntent(
+                                        ReadBookIntent.SetReadAloudContentSplitMode(
+                                            ReadAloudContentSplitSetting.encode(
+                                                mode = ReadAloudContentSplitMode.Symbols,
+                                                symbols = next,
+                                            )
+                                        )
+                                    )
+                                }
+                            },
+                        )
+                    }
+
+                } else {
+                    // 角色与配乐：谁在读、配什么乐。分片/推理这些决定「谁在说话」的分析项
+                    // 留在引擎与音色侧（属合成管线），这里只放多角色与背景音乐本身。
+                    SectionTitle(stringResource(R.string.read_aloud_section_casting))
                     TinySwitchSettingItem(
                         title = stringResource(R.string.use_multi_speaker),
                         description = stringResource(R.string.use_multi_speaker_summary),
@@ -231,86 +484,167 @@ fun ReadAloudConfigContent(
                             onIntent(ReadBookIntent.SetUseMultiSpeaker(it))
                         },
                     )
-                    TinyClickableSettingItem(
-                        title = stringResource(R.string.sys_tts_config),
-                        onClick = { onIntent(ReadBookIntent.OpenSystemTtsSettings) },
-                    )
-                    SliderSettingItem(
-                        title = stringResource(R.string.read_aloud_preload),
-                        description = stringResource(
-                            R.string.read_aloud_preload_summary,
-                            state.preDownloadNum,
-                        ),
-                        value = state.preDownloadNum.toFloat(),
-                        defaultValue = 10f,
-                        valueRange = 0f..100f,
-                        onValueChange = {
-                            onIntent(ReadBookIntent.ApplyPreDownloadNum(it.toInt()))
-                        },
-                    )
                     TinySwitchSettingItem(
-                        title = "段落上下文（MiMo）",
-                        description = "上下文只用于理解语气，不加入朗读正文。重新开始听书后生效。",
-                        checked = state.ttsContextEnabled,
-                        onCheckedChange = { onIntent(ReadBookIntent.SetTtsContextEnabled(it)) },
-                    )
-                    SliderSettingItem(
-                        title = "提前缓冲页数",
-                        description = "提前准备 ${state.ttsBufferPages} 页（每页按 600 字估算），当前章准备好后才预缓存后续章节。",
-                        value = state.ttsBufferPages.toFloat(), defaultValue = 2f, valueRange = 1f..20f,
-                        onValueChange = { onIntent(ReadBookIntent.SetTtsBufferPages(it.toInt())) },
-                    )
-                    SliderSettingItem(
-                        title = "单次合成字数上限",
-                        description = "${state.ttsChunkChars} 字；角色切换处仍会分段。重新开始听书后生效。",
-                        value = state.ttsChunkChars.toFloat(), defaultValue = 600f, valueRange = 180f..1800f,
-                        onValueChange = { onIntent(ReadBookIntent.SetTtsChunkChars(it.toInt())) },
-                    )
-                    SliderSettingItem(
-                        title = stringResource(R.string.tts_pre_synthesis_concurrency),
-                        description = stringResource(
-                            R.string.tts_pre_synthesis_concurrency_summary,
-                            state.preSynthesisConcurrency,
-                        ),
-                        value = state.preSynthesisConcurrency.toFloat(),
-                        defaultValue = 3f,
-                        valueRange = 1f..8f,
-                        onValueChange = {
-                            onIntent(ReadBookIntent.ApplyPreSynthesisConcurrency(it.toInt()))
-                        },
-                    )
-                    SliderSettingItem(
-                        title = stringResource(R.string.tts_paragraph_interval),
-                        description = stringResource(
-                            R.string.tts_paragraph_interval_summary,
-                            state.readAloudParagraphInterval,
-                        ),
-                        value = state.readAloudParagraphInterval.toFloat(),
-                        defaultValue = 100f,
-                        valueRange = 0f..5000f,
-                        onValueChange = {
-                            onIntent(ReadBookIntent.ApplyParagraphInterval(it.toInt()))
-                        },
-                    )
-                    SliderSettingItem(
-                        title = stringResource(R.string.audio_cache_clean_time),
-                        description = stringResource(
-                            R.string.audio_cache_clean_time_summary,
-                            state.audioCacheCleanTime,
-                        ),
-                        value = state.audioCacheCleanTime.toFloat(),
-                        defaultValue = 10f,
-                        valueRange = 0f..10080f,
-                        onValueChange = {
-                            onIntent(ReadBookIntent.ApplyAudioCacheCleanTime(it.toInt()))
+                        title = stringResource(R.string.multi_role_cast),
+                        description = stringResource(R.string.multi_role_cast_summary),
+                        checked = state.multiRoleCast,
+                        onCheckedChange = {
+                            onIntent(ReadBookIntent.SetMultiRoleCast(it))
                         },
                     )
                     TinyClickableSettingItem(
-                        title = stringResource(R.string.clear_cache),
-                        onClick = { onIntent(ReadBookIntent.ClearTtsCache) },
+                        title = stringResource(R.string.read_aloud_character_casting),
+                        description = stringResource(R.string.book_voice_casting_entry_summary),
+                        onClick = { onIntent(ReadBookIntent.OpenBookVoiceCasting) },
                     )
+                    TinyClickableSettingItem(
+                        title = stringResource(R.string.cast_voice_pool),
+                        description = stringResource(R.string.cast_voice_pool_summary),
+                        onClick = {
+                            onIntent(
+                                ReadBookIntent.OpenReadAloudSubPage(ReadAloudSubPage.VoicePool)
+                            )
+                        },
+                    )
+
+                    SectionTitle(stringResource(R.string.read_aloud_section_bgm))
+                    TinySwitchSettingItem(
+                        title = stringResource(R.string.bgm_assign),
+                        description = stringResource(R.string.bgm_assign_summary),
+                        checked = state.bgmAssign,
+                        onCheckedChange = {
+                            onIntent(ReadBookIntent.SetBgmAssign(it))
+                        },
+                    )
+                    TinyClickableSettingItem(
+                        title = stringResource(R.string.cast_bgm_pool),
+                        description = stringResource(R.string.cast_bgm_pool_summary),
+                        onClick = {
+                            onIntent(
+                                ReadBookIntent.OpenReadAloudSubPage(ReadAloudSubPage.BgmPool)
+                            )
+                        },
+                    )
+                    if (bgmSceneActionsEnabled) {
+                        // 本章配乐总览 / AI 识别配乐场景都是正文内浮层，需要阅读器 ViewModel
+                        // 处理意图；听书播放页没有这套宿主，入口由宿主决定是否展示。
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.cast_bgm_scene_table),
+                            description = stringResource(R.string.cast_bgm_scene_table_summary),
+                            onClick = {
+                                onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.BgmSceneTable))
+                            },
+                        )
+                        // 场景识别只依赖「背景音乐分配」这个副开关，与开不开多角色朗读无关
+                        TinyClickableSettingItem(
+                            title = stringResource(R.string.ai_scene_assign_entry),
+                            description = stringResource(R.string.ai_cast_scene_only_hint),
+                            onClick = { onIntent(ReadBookIntent.OpenAiSceneDialog) },
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 整页宿主用的数值项：直接铺开滑块，不再叠一层选择器弹层。
+ */
+@Composable
+private fun ReadAloudNumberSliderItem(
+    title: String,
+    description: String,
+    value: Int,
+    defaultValue: Int,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Int) -> Unit,
+) {
+    SliderSettingItem(
+        title = title,
+        description = description,
+        value = value.toFloat(),
+        defaultValue = defaultValue.toFloat(),
+        valueRange = valueRange,
+        onValueChange = { onValueChange(it.toInt()) },
+    )
+}
+
+/**
+ * 「按符号」划分方式的标点多选。
+ *
+ * 至少保留一个标点：全部取消会让「按符号」退化成整段，与用户刚选的划分方式矛盾。
+ */
+@Composable
+private fun ContentSplitSymbolSettingItem(
+    selectedSymbols: ImmutableSet<String>,
+    onToggle: (Char, Boolean) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    TinySettingItem(
+        title = stringResource(R.string.read_aloud_content_split_symbols),
+        description = stringResource(R.string.read_aloud_content_split_selected_symbols) + ": " +
+                selectedSymbols.joinToString(" "),
+        expanded = expanded,
+        onExpandChange = { expanded = it },
+        expandContent = {
+            ReadAloudSplitSymbol.entries.forEach { option ->
+                TinySwitchSettingItem(
+                    title = stringResource(symbolLabelRes(option)),
+                    checked = option.symbol.toString() in selectedSymbols,
+                    onCheckedChange = { onToggle(option.symbol, it) },
+                )
+            }
+        },
+    )
+}
+
+private fun symbolLabelRes(option: ReadAloudSplitSymbol): Int = when (option) {
+    ReadAloudSplitSymbol.FullStop -> R.string.symbol_period
+    ReadAloudSplitSymbol.Exclamation -> R.string.symbol_exclamation
+    ReadAloudSplitSymbol.Question -> R.string.symbol_question
+    ReadAloudSplitSymbol.Ellipsis -> R.string.symbol_ellipsis
+    ReadAloudSplitSymbol.Semicolon -> R.string.symbol_semicolon
+    ReadAloudSplitSymbol.Comma -> R.string.symbol_comma
+    ReadAloudSplitSymbol.EnumerationComma -> R.string.symbol_enumeration_comma
+    ReadAloudSplitSymbol.Colon -> R.string.symbol_colon
+    ReadAloudSplitSymbol.Dot -> R.string.symbol_halfwidth_period
+    ReadAloudSplitSymbol.Bang -> R.string.symbol_halfwidth_exclamation
+    ReadAloudSplitSymbol.QuestionMark -> R.string.symbol_halfwidth_question
+    ReadAloudSplitSymbol.HalfSemicolon -> R.string.symbol_halfwidth_semicolon
+    ReadAloudSplitSymbol.HalfComma -> R.string.symbol_halfwidth_comma
+    ReadAloudSplitSymbol.HalfColon -> R.string.symbol_halfwidth_colon
+}
+
+@Composable
+fun ReadAloudNumberConfigSheet(
+    show: Boolean,
+    title: String,
+    description: String,
+    value: Int,
+    defaultValue: Int,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Int) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    AppModalBottomSheet(
+        show = show,
+        onDismissRequest = onDismissRequest,
+        title = title,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp)
+        ) {
+            SliderSettingItem(
+                title = title,
+                description = description,
+                value = value.toFloat(),
+                defaultValue = defaultValue.toFloat(),
+                valueRange = valueRange,
+                onValueChange = { onValueChange(it.toInt()) },
+            )
         }
     }
 }

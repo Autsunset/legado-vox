@@ -37,6 +37,7 @@ class ChangeSourceSettingsRepository : ChangeSourceSettingsGateway {
                 KEY_MIGRATE_COVER to options.migrateCover,
                 KEY_MIGRATE_CATEGORY to options.migrateCategory,
                 KEY_MIGRATE_REMARK to options.migrateRemark,
+                KEY_MIGRATE_AUTHOR to options.migrateAuthor,
                 KEY_MIGRATE_READ_CONFIG to options.migrateReadConfig,
                 KEY_DELETE_DOWNLOADED_CHAPTERS to options.deleteDownloadedChapters,
             )
@@ -46,6 +47,7 @@ class ChangeSourceSettingsRepository : ChangeSourceSettingsGateway {
 
 internal fun Preferences.toChangeSourceSettings() = ChangeSourceSettings(
     searchScope = compatDsString(LocalPreferencesKeys.CHANGE_SOURCE_SEARCH_SCOPE.name).orEmpty(),
+    coverSearchScope = compatDsString(LocalPreferencesKeys.CHANGE_COVER_SEARCH_SCOPE.name).orEmpty(),
     checkAuthor = compatDsBoolean(LocalPreferencesKeys.CHANGE_SOURCE_CHECK_AUTHOR.name) ?: false,
     loadInfo = compatDsBoolean(LocalPreferencesKeys.CHANGE_SOURCE_LOAD_INFO.name) ?: false,
     loadToc = compatDsBoolean(LocalPreferencesKeys.CHANGE_SOURCE_LOAD_TOC.name) ?: false,
@@ -56,12 +58,14 @@ internal fun Preferences.toChangeSourceSettings() = ChangeSourceSettings(
     migrateCover = compatDsBoolean(KEY_MIGRATE_COVER) ?: true,
     migrateCategory = compatDsBoolean(KEY_MIGRATE_CATEGORY) ?: true,
     migrateRemark = compatDsBoolean(KEY_MIGRATE_REMARK) ?: true,
+    migrateAuthor = compatDsBoolean(KEY_MIGRATE_AUTHOR) ?: true,
     migrateReadConfig = compatDsBoolean(KEY_MIGRATE_READ_CONFIG) ?: true,
     deleteDownloadedChapters = compatDsBoolean(KEY_DELETE_DOWNLOADED_CHAPTERS) ?: false,
 )
 
 internal fun ChangeSourceSettings.toPrefMap(): Map<String, Any?> = mapOf(
     LocalPreferencesKeys.CHANGE_SOURCE_SEARCH_SCOPE.name to searchScope,
+    LocalPreferencesKeys.CHANGE_COVER_SEARCH_SCOPE.name to coverSearchScope,
     LocalPreferencesKeys.CHANGE_SOURCE_CHECK_AUTHOR.name to checkAuthor,
     LocalPreferencesKeys.CHANGE_SOURCE_LOAD_INFO.name to loadInfo,
     LocalPreferencesKeys.CHANGE_SOURCE_LOAD_TOC.name to loadToc,
@@ -72,6 +76,7 @@ internal fun ChangeSourceSettings.toPrefMap(): Map<String, Any?> = mapOf(
     KEY_MIGRATE_COVER to migrateCover,
     KEY_MIGRATE_CATEGORY to migrateCategory,
     KEY_MIGRATE_REMARK to migrateRemark,
+    KEY_MIGRATE_AUTHOR to migrateAuthor,
     KEY_MIGRATE_READ_CONFIG to migrateReadConfig,
     KEY_DELETE_DOWNLOADED_CHAPTERS to deleteDownloadedChapters,
 )
@@ -82,5 +87,6 @@ private const val KEY_MIGRATE_GROUP = "migrateGroup"
 private const val KEY_MIGRATE_COVER = "migrateCover"
 private const val KEY_MIGRATE_CATEGORY = "migrateCategory"
 private const val KEY_MIGRATE_REMARK = "migrateRemark"
+private const val KEY_MIGRATE_AUTHOR = "migrateAuthor"
 private const val KEY_MIGRATE_READ_CONFIG = "migrateReadConfig"
 private const val KEY_DELETE_DOWNLOADED_CHAPTERS = "deleteDownloadedChapters"

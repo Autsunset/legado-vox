@@ -18,6 +18,8 @@ node_modules/
 .kotlin/
 /.vscode/settings.json
 /.codex/skills
+/.workbuddy/
+/.codebuddy/
 /.debug-runs/
 __pycache__/
 *.py[cod]
@@ -27,3 +29,12 @@ __pycache__/
 /keystore/
 *.jks
 *.keystore
+
+# JVM / Gradle daemon 崩溃产物（多 JVM 构建时可能落在仓库根目录）
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+.gstack/
+
+# 本地测试书源，不入库
+/resource/

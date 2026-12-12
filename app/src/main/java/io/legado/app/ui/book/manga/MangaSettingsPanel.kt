@@ -1,5 +1,12 @@
 package io.legado.app.ui.book.manga
 
+import io.legado.app.ui.widget.components.button.series.MediumTonalButton
+import io.legado.app.ui.widget.components.text.AppText
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,122 +18,164 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.ui.book.manga.config.MangaDoublePageMode
 import io.legado.app.ui.book.manga.config.MangaScrollMode
+import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.dialog.ColorPickerSheet
 import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.pager.pagerHeight
 import io.legado.app.ui.widget.components.pager.rememberPagerAnimatedHeight
-import io.legado.app.ui.widget.components.reader.ReaderMenuIconButton
+import io.legado.app.ui.widget.components.settingItem.TinyClickableSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyColorSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinyDropdownSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySliderSettingItem
 import io.legado.app.ui.widget.components.settingItem.TinySwitchSettingItem
 import io.legado.app.ui.widget.components.tabRow.CardTabRow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val MangaSettingsPanelContentMaxHeight = 380.dp
 
-/** 底部栏设置面板顶部的分类 tab（自动阅读不在此列，长按菜单按钮进入）。 */
+/** 顶部悬浮返回按钮区高度：16dp 内边距 + 40dp 按钮 + 8dp 间隔，内容首行从这里开始。 */
+private val MangaSettingsPanelTopInset = 64.dp
+
+/** 底部悬浮 tab 行除自身高度外的留白：与内容间距 12dp + 面板底部内边距 16dp。 */
+private val MangaSettingsPanelTabRowSpacing = 28.dp
+
+/** 首帧 tab 行尚未测量时的估计高度，避免内容区先短一截再弹回。 */
+private val MangaSettingsPanelTabRowHeightEstimate = 36.dp
+
+/** 底部栏设置面板底部的分类 tab（自动阅读不在此列，长按菜单按钮进入；点击区域入口在「全局」页）。 */
 private val MangaSettingsTabs = listOf(
     MangaReaderSettingsCategory.READER,
     MangaReaderSettingsCategory.FOOTER,
+    MangaReaderSettingsCategory.MENU,
     MangaReaderSettingsCategory.FILTER,
-    MangaReaderSettingsCategory.CLICK_ACTIONS,
 )
 
 private val MangaReaderSettingsCategory.titleRes: Int
     get() = when (this) {
         MangaReaderSettingsCategory.READER -> R.string.general
         MangaReaderSettingsCategory.FOOTER -> R.string.footer
+        MangaReaderSettingsCategory.MENU -> R.string.manga_reader_menu_layout
         MangaReaderSettingsCategory.FILTER -> R.string.manga_reader_filter_short
-        MangaReaderSettingsCategory.CLICK_ACTIONS -> R.string.manga_reader_click_area_short
         MangaReaderSettingsCategory.AUTO_READ -> R.string.manga_reader_auto_read
     }
 
-private enum class MangaColorPickerTarget { BACKGROUND, FILTER }
+private enum class MangaColorPickerTarget { BACKGROUND, FILTER, MENU_SEED }
 
 /**
- * 漫画阅读设置的底部栏面板：顶部分类 tab（[CardTabRow]），内容区用
- * [HorizontalPager] 左右滑动切换；自动阅读分类不在 tab 里，由长按菜单按钮进入。
+ * 漫画阅读设置的底部栏面板：内容区用 [HorizontalPager] 左右滑动切换，返回按钮与分类 tab
+ * （[CardTabRow]）分别悬浮在面板顶部和底部，内容滚动时各压一层渐变；自动阅读分类不在 tab 里，
+ * 由长按菜单按钮进入；点击区域改为从「全局」页进入的 sheet（[MangaReaderSheet.ClickActions]）。
  */
 @Composable
 internal fun MangaSettingsPanel(
     state: MangaReaderUiState,
     onIntent: (MangaReaderIntent) -> Unit,
 ) {
-    val categories = MangaReaderSettingsCategory.entries
     val current = state.settingsCategory ?: MangaReaderSettingsCategory.READER
+    if (current == MangaReaderSettingsCategory.AUTO_READ) {
+        AutoReadSettingsPage(state, onIntent)
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val tabIndex = MangaSettingsTabs.indexOf(current).coerceAtLeast(0)
     val pagerState = rememberPagerState(
-        initialPage = current.ordinal,
-        pageCount = { categories.size },
+        initialPage = tabIndex,
+        pageCount = { MangaSettingsTabs.size },
     )
-    var selectedTab by remember { mutableIntStateOf(current.ordinal) }
+    var selectedTab by remember { mutableIntStateOf(tabIndex) }
+    var clickScrollCount by remember { mutableIntStateOf(0) }
     var colorPickerTarget by remember { mutableStateOf<MangaColorPickerTarget?>(null) }
     val pageHeights = remember { mutableStateMapOf<Int, Int>() }
     val animatedHeight by rememberPagerAnimatedHeight(pagerState, pageHeights)
+    // 每页各自持有滚动状态：切页后位置不丢，同时用于判断是否已经上划/滚到底、需要压一层渐变
+    val scrollStates = remember { List(MangaSettingsTabs.size) { ScrollState(0) } }
+    val pageScroll = scrollStates.getOrNull(pagerState.currentPage)
+    val topScrolled by remember(pageScroll) {
+        derivedStateOf { (pageScroll?.value ?: 0) > 0 }
+    }
+    val bottomScrolled by remember(pageScroll) {
+        derivedStateOf {
+            val max = pageScroll?.maxValue ?: 0
+            max > 0 && (pageScroll?.value ?: 0) < max
+        }
+    }
+    val topScrimAlpha by animateFloatAsState(
+        targetValue = if (topScrolled) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "mangaSettingsTopScrim",
+    )
+    val bottomScrimAlpha by animateFloatAsState(
+        targetValue = if (bottomScrolled) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "mangaSettingsBottomScrim",
+    )
+    val scrimColor = LegadoTheme.colorScheme.surfaceContainerHigh
+    // tab 行高度随字号变化，实测后作为内容底部留白，避免最后一行被悬浮 tab 挡住
+    val density = LocalDensity.current
+    var tabRowHeightPx by remember { mutableIntStateOf(0) }
+    val bottomInset = if (tabRowHeightPx > 0) {
+        with(density) { tabRowHeightPx.toDp() } + MangaSettingsPanelTabRowSpacing
+    } else {
+        MangaSettingsPanelTabRowSpacing + MangaSettingsPanelTabRowHeightEstimate
+    }
 
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
-            .collect { selectedTab = it }
+            .collect { page ->
+                if (clickScrollCount == 0) selectedTab = page
+            }
     }
-    LaunchedEffect(current) {
-        if (pagerState.currentPage != current.ordinal) {
-            pagerState.scrollToPage(current.ordinal)
+    LaunchedEffect(tabIndex) {
+        if (pagerState.currentPage != tabIndex) {
+            pagerState.scrollToPage(tabIndex)
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ReaderMenuIconButton(
-                icon = AppIcons.Back,
-                description = stringResource(R.string.back),
-                onClick = { onIntent(MangaReaderIntent.CloseSettings) },
-            )
-            CardTabRow(
-                tabTitles = MangaSettingsTabs.map { stringResource(it.titleRes) },
-                selectedTabIndex = MangaSettingsTabs.indexOf(categories[selectedTab]),
-                onTabSelected = { index ->
-                    onIntent(MangaReaderIntent.OpenSettings(MangaSettingsTabs[index]))
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(8.dp))
+    Box(modifier = Modifier.fillMaxWidth()) {
         HorizontalPager(
             state = pagerState,
+            // 顶部对齐 + 裁剪，对齐阅读正文 SystemMenuPage：切换不同高度页面时内容顶部不动、只收放底部
+            verticalAlignment = Alignment.Top,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = MangaSettingsPanelContentMaxHeight)
+                // 上限含顶部按钮与底部 tab 的留白，滚动视口高度与原先布局的可见内容一致
+                .heightIn(
+                    max = MangaSettingsPanelContentMaxHeight +
+                            MangaSettingsPanelTopInset +
+                            bottomInset
+                )
+                .clipToBounds()
                 .pagerHeight(animatedHeight),
         ) { page ->
             Box(
@@ -137,9 +186,12 @@ internal fun MangaSettingsPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                        .padding(horizontal = 16.dp)
+                        .verticalScroll(scrollStates[page]),
                 ) {
-                    when (categories[page]) {
+                    // 顶部留出悬浮返回按钮的高度：未滚动时首行不被压住，上划时内容从这里滚到按钮下方
+                    Spacer(Modifier.height(MangaSettingsPanelTopInset))
+                    when (MangaSettingsTabs[page]) {
                         MangaReaderSettingsCategory.READER -> ReaderSettingsContent(
                             state.settings,
                             onIntent
@@ -148,6 +200,12 @@ internal fun MangaSettingsPanel(
                         MangaReaderSettingsCategory.FOOTER -> FooterSettingsContent(
                             state.settings,
                             onIntent
+                        )
+
+                        MangaReaderSettingsCategory.MENU -> MenuSettingsContent(
+                            settings = state.settings,
+                            onPickSeedColor = { colorPickerTarget = MangaColorPickerTarget.MENU_SEED },
+                            onIntent = onIntent,
                         )
 
                         MangaReaderSettingsCategory.FILTER -> FilterSettingsContent(
@@ -159,18 +217,77 @@ internal fun MangaSettingsPanel(
                             onIntent = onIntent,
                         )
 
-                        MangaReaderSettingsCategory.CLICK_ACTIONS -> ClickActionsSettingsContent(
-                            state.settings,
-                            onIntent
-                        )
-
-                        MangaReaderSettingsCategory.AUTO_READ -> AutoReadSettingsContent(
-                            state,
-                            onIntent
-                        )
+                        // 自动阅读不走 pager，已在 MangaSettingsPanel 入口单独处理
+                        MangaReaderSettingsCategory.AUTO_READ -> Unit
                     }
+                    // 底部留出悬浮 tab 行的高度，滚到底时最后一行不被 tab 挡住
+                    Spacer(Modifier.height(bottomInset))
                 }
             }
+        }
+        // 悬浮返回按钮：内容上划时叠一层自上而下的渐变，让按钮看起来浮在内容之上
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(MangaSettingsPanelTopInset)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            scrimColor.copy(alpha = 0.96f * topScrimAlpha),
+                            scrimColor.copy(alpha = 0.86f * topScrimAlpha),
+                            scrimColor.copy(alpha = 0f),
+                        )
+                    )
+                )
+                .padding(start = 16.dp, top = 16.dp),
+            contentAlignment = Alignment.TopStart,
+        ) {
+            MediumTonalButton(
+                onClick = { onIntent(MangaReaderIntent.CloseSettings) },
+                icon = AppIcons.Back,
+                contentDescription = stringResource(R.string.back),
+            )
+        }
+        // 悬浮分类 tab：同一套做法，内容滚到底之前压一层自下而上的渐变
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            scrimColor.copy(alpha = 0f),
+                            scrimColor.copy(alpha = 0.86f * bottomScrimAlpha),
+                            scrimColor.copy(alpha = 0.96f * bottomScrimAlpha),
+                        )
+                    )
+                )
+                .padding(top = 12.dp, bottom = 16.dp),
+        ) {
+            CardTabRow(
+                tabTitles = MangaSettingsTabs.map { stringResource(it.titleRes) },
+                selectedTabIndex = selectedTab,
+                onTabSelected = { index ->
+                    selectedTab = index
+                    clickScrollCount++
+                    scope.launch {
+                        try {
+                            pagerState.animateScrollToPage(
+                                page = index,
+                                animationSpec = tween(
+                                    durationMillis = 300,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            )
+                        } finally {
+                            clickScrollCount = (clickScrollCount - 1).coerceAtLeast(0)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .onSizeChanged { tabRowHeightPx = it.height },
+            )
         }
     }
 
@@ -184,6 +301,7 @@ internal fun MangaSettingsPanel(
                     green = 255 - state.settings.filterGreen,
                     blue = 255 - state.settings.filterBlue,
                 ).toArgb()
+                MangaColorPickerTarget.MENU_SEED -> state.settings.menuSeedColor.toArgb()
             },
             onDismissRequest = { colorPickerTarget = null },
             onColorSelected = { argb ->
@@ -234,10 +352,54 @@ internal fun MangaSettingsPanel(
                             )
                         )
                     }
+
+                    MangaColorPickerTarget.MENU_SEED -> onIntent(
+                        MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.MENU_SEED_COLOR, argb)
+                    )
                 }
                 colorPickerTarget = null
             },
         )
+    }
+}
+
+/** 自动阅读配置页：返回 + 标题头，不显示分类 tab（对齐阅读正文 [io.legado.app.ui.book.read.ReadBookMenuBar] 的配置页头）。 */
+@Composable
+private fun AutoReadSettingsPage(
+    state: MangaReaderUiState,
+    onIntent: (MangaReaderIntent) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MediumTonalButton(
+                onClick = { onIntent(MangaReaderIntent.CloseSettings) },
+                icon = AppIcons.Back,
+                contentDescription = stringResource(R.string.back),
+            )
+            AppText(
+                text = stringResource(MangaReaderSettingsCategory.AUTO_READ.titleRes),
+                style = LegadoTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            AutoReadSettingsContent(state, onIntent)
+        }
     }
 }
 
@@ -246,6 +408,10 @@ private fun ReaderSettingsContent(
     settings: MangaReaderSettings,
     onIntent: (MangaReaderIntent) -> Unit,
 ) {
+    val isWebtoon = settings.scrollMode == MangaScrollMode.WEBTOON ||
+        settings.scrollMode == MangaScrollMode.WEBTOON_WITH_GAP
+    val isHorizontalPaged = settings.scrollMode == MangaScrollMode.PAGE_LEFT_TO_RIGHT ||
+        settings.scrollMode == MangaScrollMode.PAGE_RIGHT_TO_LEFT
     TinyDropdownSettingItem(
         title = stringResource(R.string.read_type),
         selectedValue = settings.scrollMode.toString(),
@@ -267,19 +433,141 @@ private fun ReaderSettingsContent(
             onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.SCROLL_MODE, it.toInt()))
         },
     )
-    SettingSlider(
-        stringResource(R.string.manga_reader_side_padding),
-        settings.sidePaddingPercent,
-        0..45
-    ) {
-        onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.SIDE_PADDING, it))
+    if (isWebtoon) {
+        SettingSlider(
+            stringResource(R.string.manga_reader_side_padding),
+            settings.sidePaddingPercent,
+            0..45
+        ) {
+            onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.SIDE_PADDING, it))
+        }
+    } else {
+        SettingDropdown(
+            stringResource(R.string.manga_reader_scale_type),
+            settings.pageScaleType,
+            arrayOf(
+                R.string.manga_reader_scale_fit_screen,
+                R.string.manga_reader_scale_stretch,
+                R.string.manga_reader_scale_fit_width,
+                R.string.manga_reader_scale_fit_height,
+                R.string.manga_reader_scale_original,
+                R.string.manga_reader_scale_smart,
+            ),
+            MangaReaderSettingKey.PAGE_SCALE_TYPE,
+            onIntent,
+        )
+        if (isHorizontalPaged) {
+            SettingDropdown(
+                stringResource(R.string.manga_reader_zoom_start),
+                settings.zoomStartPosition,
+                arrayOf(
+                    R.string.manga_reader_position_automatic,
+                    R.string.manga_reader_position_left,
+                    R.string.manga_reader_position_right,
+                    R.string.manga_reader_position_center,
+                ),
+                MangaReaderSettingKey.ZOOM_START_POSITION,
+                onIntent,
+            )
+            if (settings.doublePageMode != MangaDoublePageMode.OFF) {
+                SettingSwitch(
+                    stringResource(R.string.manga_reader_double_page_cover_single),
+                    settings.doublePageCoverSingle,
+                ) {
+                    onIntent(
+                        MangaReaderIntent.UpdateSetting(
+                            MangaReaderSettingKey.DOUBLE_PAGE_COVER_SINGLE,
+                            it.intValue,
+                        )
+                    )
+                }
+                SettingSwitch(
+                    stringResource(R.string.manga_reader_double_page_invert),
+                    settings.doublePageInvert,
+                ) {
+                    onIntent(
+                        MangaReaderIntent.UpdateSetting(
+                            MangaReaderSettingKey.DOUBLE_PAGE_INVERT,
+                            it.intValue,
+                        )
+                    )
+                }
+                SettingSwitch(
+                    stringResource(R.string.manga_reader_double_page_shift),
+                    settings.doublePageShift,
+                ) {
+                    onIntent(
+                        MangaReaderIntent.UpdateSetting(
+                            MangaReaderSettingKey.DOUBLE_PAGE_SHIFT,
+                            it.intValue,
+                        )
+                    )
+                }
+            }
+        }
+        SettingDropdown(
+            stringResource(R.string.manga_reader_wide_page),
+            settings.widePageMode,
+            arrayOf(
+                R.string.manga_reader_wide_normal,
+                R.string.manga_reader_wide_fit_width,
+                R.string.manga_reader_wide_rotate,
+                R.string.manga_reader_wide_split,
+            ),
+            MangaReaderSettingKey.WIDE_PAGE_MODE,
+            onIntent,
+        )
+        if (isHorizontalPaged) {
+            SettingDropdown(
+                stringResource(R.string.manga_reader_double_page),
+                settings.doublePageMode,
+                arrayOf(
+                    R.string.manga_reader_mode_off,
+                    R.string.manga_reader_mode_landscape,
+                    R.string.manga_reader_mode_always,
+                ),
+                MangaReaderSettingKey.DOUBLE_PAGE_MODE,
+                onIntent,
+            )
+        }
     }
-    SettingSlider(
-        stringResource(R.string.manga_reader_preload_pages),
-        settings.preDownloadCount,
-        0..30
+    SettingSwitch(
+        stringResource(R.string.manga_reader_preload_chapter),
+        settings.preDownloadCount > 0,
     ) {
-        onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.PRE_DOWNLOAD, it))
+        onIntent(
+            MangaReaderIntent.UpdateSetting(
+                MangaReaderSettingKey.PRE_DOWNLOAD,
+                if (it) 10 else 0
+            )
+        )
+    }
+    SettingSwitch(
+        stringResource(R.string.manga_reader_auto_offline_cache),
+        settings.autoOfflineCache,
+    ) {
+        onIntent(
+            MangaReaderIntent.UpdateSetting(
+                MangaReaderSettingKey.AUTO_OFFLINE_CACHE,
+                it.intValue,
+            )
+        )
+    }
+    if (settings.autoOfflineCache) {
+        SettingSlider(
+            stringResource(R.string.pre_download),
+            settings.chapterPrefetchCount,
+            0..100,
+        ) {
+            onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.CHAPTER_PREFETCH, it))
+        }
+        SettingSlider(
+            stringResource(R.string.pre_download_prev),
+            settings.previousChapterPrefetchCount,
+            0..100,
+        ) {
+            onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.CHAPTER_PREFETCH_PREV, it))
+        }
     }
     SettingSwitch(stringResource(R.string.manga_reader_pinch_zoom), !settings.disableScale) {
         onIntent(
@@ -349,6 +637,12 @@ private fun ReaderSettingsContent(
             )
         )
     }
+    // 点击区域从 tab 改为入口 + sheet，避免九宫格在窄面板里挤压其它分类
+    TinyClickableSettingItem(
+        title = stringResource(R.string.manga_reader_click_area_short),
+        description = stringResource(R.string.manga_reader_click_area_hint),
+        onClick = { onIntent(MangaReaderIntent.OpenClickActions) },
+    )
 }
 
 @Composable
@@ -403,12 +697,91 @@ private fun FooterSettingsContent(
 }
 
 @Composable
+private fun MenuSettingsContent(
+    settings: MangaReaderSettings,
+    onPickSeedColor: () -> Unit,
+    onIntent: (MangaReaderIntent) -> Unit,
+) {
+    SettingDropdown(
+        label = stringResource(R.string.read_menu_color_source),
+        value = settings.menuColorSource,
+        entryLabels = arrayOf(
+            R.string.manga_reader_menu_color_background,
+            R.string.manga_reader_menu_color_page,
+            R.string.manga_reader_menu_color_system,
+            R.string.manga_reader_menu_color_custom,
+        ),
+        key = MangaReaderSettingKey.MENU_COLOR_SOURCE,
+        onIntent = onIntent,
+    )
+    if (settings.menuColorSource == 3) {
+        TinyColorSettingItem(
+            title = stringResource(R.string.seed_color),
+            colorValue = settings.menuSeedColor.toArgb(),
+            onClick = onPickSeedColor,
+        )
+    }
+    val paletteEntries = stringArrayResource(R.array.paletteStyle)
+    val paletteValues = stringArrayResource(R.array.paletteStyle_value)
+    TinyDropdownSettingItem(
+        title = stringResource(R.string.palette_style),
+        selectedValue = settings.menuPaletteStyle,
+        displayEntries = paletteEntries,
+        entryValues = paletteValues,
+        onValueChange = { onIntent(MangaReaderIntent.UpdateMenuPaletteStyle(it)) },
+    )
+    TinySwitchSettingItem(
+        title = stringResource(R.string.manga_reader_menu_top_bar_liquid_glass),
+        description = stringResource(R.string.manga_reader_menu_top_bar_liquid_glass_summary),
+        checked = settings.menuTopBarLiquidGlass,
+        onCheckedChange = {
+            updateBoolean(onIntent, MangaReaderSettingKey.MENU_TOP_BAR_LIQUID_GLASS, it)
+        },
+    )
+    TinySwitchSettingItem(
+        title = stringResource(R.string.manga_reader_menu_bottom_bar_liquid_glass),
+        description = stringResource(R.string.manga_reader_menu_bottom_bar_liquid_glass_summary),
+        checked = settings.menuBottomBarLiquidGlass,
+        onCheckedChange = {
+            updateBoolean(onIntent, MangaReaderSettingKey.MENU_BOTTOM_BAR_LIQUID_GLASS, it)
+        },
+    )
+    TinySwitchSettingItem(
+        title = stringResource(R.string.manga_reader_menu_bottom_bar_floating),
+        checked = settings.menuBottomBarFloating,
+        onCheckedChange = {
+            updateBoolean(onIntent, MangaReaderSettingKey.MENU_BOTTOM_BAR_FLOATING, it)
+        },
+    )
+    TinySwitchSettingItem(
+        title = stringResource(R.string.manga_reader_menu_bottom_bar_blur),
+        description = stringResource(R.string.manga_reader_menu_bottom_bar_blur_summary),
+        checked = settings.menuBottomBarBlur,
+        onCheckedChange = {
+            updateBoolean(onIntent, MangaReaderSettingKey.MENU_BOTTOM_BAR_BLUR, it)
+        },
+    )
+    TinySwitchSettingItem(
+        title = stringResource(R.string.manga_reader_menu_top_bar_compact),
+        description = stringResource(R.string.manga_reader_menu_top_bar_compact_summary),
+        checked = settings.menuTopBarCompact,
+        onCheckedChange = {
+            updateBoolean(onIntent, MangaReaderSettingKey.MENU_TOP_BAR_COMPACT, it)
+        },
+    )
+}
+
+@Composable
 private fun FilterSettingsContent(
     settings: MangaReaderSettings,
     onPickBackground: () -> Unit,
     onPickFilter: () -> Unit,
     onIntent: (MangaReaderIntent) -> Unit,
 ) {
+    SettingSwitch(
+        stringResource(R.string.manga_reader_auto_background),
+        settings.autoBackground,
+    ) { updateBoolean(onIntent, MangaReaderSettingKey.AUTO_BACKGROUND, it) }
     SettingSwitch(
         stringResource(R.string.manga_reader_grayscale),
         settings.enableGray
@@ -427,11 +800,13 @@ private fun FilterSettingsContent(
     ) {
         onIntent(MangaReaderIntent.UpdateSetting(MangaReaderSettingKey.EINK_THRESHOLD, it))
     }
-    TinyColorSettingItem(
-        title = stringResource(R.string.background_color),
-        colorValue = settings.backgroundColor.toArgb(),
-        onClick = onPickBackground,
-    )
+    if (!settings.autoBackground) {
+        TinyColorSettingItem(
+            title = stringResource(R.string.background_color),
+            colorValue = settings.backgroundColor.toArgb(),
+            onClick = onPickBackground,
+        )
+    }
     TinyColorSettingItem(
         title = stringResource(R.string.manga_reader_display_filter),
         colorValue = Color(
@@ -478,35 +853,6 @@ private fun AutoReadSettingsContent(
     }
 }
 
-@Composable
-private fun ClickActionsSettingsContent(
-    settings: MangaReaderSettings,
-    onIntent: (MangaReaderIntent) -> Unit,
-) {
-    val labels = mapOf(
-        -1 to stringResource(R.string.previous_chapter),
-        0 to stringResource(R.string.manga_reader_menu),
-        1 to stringResource(R.string.manga_reader_next_page),
-        2 to stringResource(R.string.manga_reader_previous_page),
-    )
-    repeat(3) { row ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            repeat(3) { column ->
-                val index = row * 3 + column
-                val action = settings.clickActions.getOrElse(index) { 0 }
-                TextButton(onClick = {
-                    val next = nextMangaClickAction(action)
-                    onIntent(MangaReaderIntent.UpdateClickAction(index, next))
-                }) { Text(labels[action].orEmpty()) }
-            }
-        }
-    }
-    Text(
-        stringResource(R.string.manga_reader_click_cycle_hint),
-        style = MaterialTheme.typography.bodySmall
-    )
-}
-
 private val Boolean.intValue: Int get() = if (this) 1 else 0
 
 private fun updateBoolean(
@@ -520,6 +866,23 @@ private fun updateInt(
     key: MangaReaderSettingKey,
     value: Int,
 ) = onIntent(MangaReaderIntent.UpdateSetting(key, value))
+
+@Composable
+private fun SettingDropdown(
+    label: String,
+    value: Int,
+    entryLabels: Array<Int>,
+    key: MangaReaderSettingKey,
+    onIntent: (MangaReaderIntent) -> Unit,
+) {
+    TinyDropdownSettingItem(
+        title = label,
+        selectedValue = value.toString(),
+        displayEntries = entryLabels.map { stringResource(it) }.toTypedArray(),
+        entryValues = entryLabels.indices.map(Int::toString).toTypedArray(),
+        onValueChange = { updateInt(onIntent, key, it.toInt()) },
+    )
+}
 
 @Composable
 private fun SettingSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {

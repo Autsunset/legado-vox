@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,37 +26,6 @@ import io.legado.app.ui.widget.components.button.PrimaryButton
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.text.MarkdownBlock
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MarkdownSheet(
-    show: Boolean,
-    title: String,
-    content: String,
-    onDismissRequest: () -> Unit,
-    endAction: @Composable (() -> Unit)? = null,
-) {
-    AppModalBottomSheet(
-        show = show,
-        onDismissRequest = onDismissRequest,
-        title = title,
-        endAction = endAction,
-    ) {
-        SelectionContainer {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                MarkdownBlock(
-                    content = content,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(modifier = Modifier.heightIn(min = 16.dp))
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,10 +46,13 @@ fun UpdateSheet(
         show = show,
         onDismissRequest = onDismissRequest,
         title = title,
+        animateContentSize = false,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             if (mode == UpdateMode.UPDATE) {
@@ -97,7 +68,7 @@ fun UpdateSheet(
                     AppText(
                         text = BuildConfig.VERSION_NAME,
                         style = LegadoTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = LegadoTheme.colorScheme.outline,
                     )
                 }
                 Row(
@@ -112,7 +83,7 @@ fun UpdateSheet(
                     AppText(
                         text = updateInfo.tagName,
                         style = LegadoTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = LegadoTheme.colorScheme.primary,
                     )
                 }
                 Row(
@@ -127,7 +98,7 @@ fun UpdateSheet(
                     AppText(
                         text = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
                         style = LegadoTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = LegadoTheme.colorScheme.outline,
                     )
                 }
                 Row(
@@ -142,7 +113,7 @@ fun UpdateSheet(
                     AppText(
                         text = updateToVariant,
                         style = LegadoTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = LegadoTheme.colorScheme.outline,
                     )
                 }
             } else {
@@ -155,22 +126,23 @@ fun UpdateSheet(
 
             val updateLog = updateInfo.updateLog
             if (updateLog.isNotBlank()) {
-                MarkdownBlock(
-                    content = updateLog,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SelectionContainer {
+                    MarkdownBlock(
+                        content = updateLog,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
 
-            if (mode == UpdateMode.UPDATE) {
-                Spacer(modifier = Modifier.height(16.dp))
-                PrimaryButton(
-                    onClick = onStartDownload,
-                    text = stringResource(R.string.about_update_action),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
+        if (mode == UpdateMode.UPDATE) {
             Spacer(modifier = Modifier.height(16.dp))
+            PrimaryButton(
+                onClick = onStartDownload,
+                text = stringResource(R.string.about_update_action),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

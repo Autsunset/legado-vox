@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,12 +15,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -38,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -49,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
 import io.legado.app.service.BookSourceCheckService
+import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.ActionItem
@@ -57,11 +64,14 @@ import io.legado.app.ui.widget.components.DraggableSelectionHandler
 import io.legado.app.ui.widget.components.GroupManageBottomSheet
 import io.legado.app.ui.widget.components.SearchBar
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
-import io.legado.app.ui.widget.components.button.series.MediumTonalButton
+import io.legado.app.ui.widget.components.button.ActionChip
 import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.card.ReorderableSelectionItem
 import io.legado.app.ui.widget.components.dialog.TextListInputDialog
-import io.legado.app.ui.widget.components.divider.PillDivider
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import io.legado.app.ui.widget.components.menu.AppActionMenu
+import io.legado.app.ui.widget.components.menu.AppMenuAnchor
 import io.legado.app.ui.widget.components.filePicker.FilePickerSheet
 import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.importComponents.BaseImportUiState
@@ -69,13 +79,17 @@ import io.legado.app.ui.widget.components.importComponents.BatchImportDialog
 import io.legado.app.ui.widget.components.importComponents.ImportStatus
 import io.legado.app.ui.widget.components.importComponents.SourceInputDialog
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetAction
 import io.legado.app.ui.widget.components.rules.RuleListScaffold
+import io.legado.app.ui.widget.components.settingItem.SettingItem
 import io.legado.app.ui.widget.components.settingItem.SwitchSettingItem
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.topbar.TopBarActionButton
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.collectLatest
 import org.koin.androidx.compose.koinViewModel
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -159,7 +173,6 @@ fun BookSourceScreen(
     onSearchSource: (String, String) -> Unit,
     onDebugSource: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val rules = state.items
     val selectedIds = state.selectedIds
     val listState = rememberLazyListState()
@@ -171,12 +184,13 @@ fun BookSourceScreen(
     var showOnlineImport by remember { mutableStateOf(false) }
     var checkSourceIds by remember { mutableStateOf<Set<String>?>(null) }
     var checkSheet by remember { mutableStateOf<CheckSheet?>(null) }
-    var checkOptionsDraft by remember { mutableStateOf(state.checkOptions) }
+    var checkOptionsDraft by remember(state.checkOptions) { mutableStateOf(state.checkOptions) }
     var pendingExportIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showExportSheet by remember { mutableStateOf(false) }
-    var showImportOptions by remember { mutableStateOf(false) }
     var showCustomGroup by remember { mutableStateOf(false) }
     val importSuccess = state.importState as? BaseImportUiState.Success
+    // 拖动回调先更新本地顺序，让布局与后续命中计算使用同一顺序。
+    // 松手后提交一次，等数据源追上再撤掉副本，避免列表闪回旧顺序。
     var dragOrder by remember { mutableStateOf<List<BookSourceItemUi>?>(null) }
     val displayedRules = dragOrder ?: rules
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
@@ -186,16 +200,19 @@ fun BookSourceScreen(
             dragOrder = moved
         }
     }
-    LaunchedEffect(reorderState.isAnyItemDragging, rules) {
-        if (!reorderState.isAnyItemDragging) {
-            dragOrder?.let { pending ->
-                val pendingIds = pending.map { it.id }
-                if (rules.map { it.id } == pendingIds) {
-                    dragOrder = null
-                } else {
-                    onIntent(BookSourceIntent.CommitSortOrder(pendingIds, state.sortAscending))
-                }
-            }
+    val isDragging = reorderState.isAnyItemDragging
+    LaunchedEffect(isDragging) {
+        if (isDragging) return@LaunchedEffect
+        val pending = dragOrder ?: return@LaunchedEffect
+        onIntent(BookSourceIntent.CommitSortOrder(pending.map { it.id }, state.sortAscending))
+    }
+    LaunchedEffect(rules, dragOrder, isDragging) {
+        val pending = dragOrder ?: return@LaunchedEffect
+        val pendingIds = pending.map { it.id }
+        val ruleIds = rules.map { it.id }
+        // 数据源追上顺序，或者条目集合已经变了（删源/过滤）就以数据源为准，避免本地副本卡死
+        if (!isDragging && (ruleIds == pendingIds || ruleIds.toSet() != pendingIds.toSet())) {
+            dragOrder = null
         }
     }
     val cancelLabel = stringResource(R.string.cancel)
@@ -214,10 +231,12 @@ fun BookSourceScreen(
     val importDocument =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             uri?.let {
-                context.contentResolver.openInputStream(it)?.bufferedReader()?.use { reader ->
-                    onIntent(BookSourceIntent.Import(reader.readText()))
-                }
+                onIntent(BookSourceIntent.Import(it.toString()))
             }
+        }
+    val qrCodeImport =
+        rememberLauncherForActivityResult(QrCodeResult()) { result ->
+            result?.let { onIntent(BookSourceIntent.Import(it)) }
         }
     val exportDocument =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -261,50 +280,35 @@ fun BookSourceScreen(
                 )
             )
         },
-        topBarActions = {
-            Box {
-                MediumTonalButton(
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                    icon = AppIcons.MoreVert,
-                    contentDescription = stringResource(R.string.menu),
-                    onClick = { showImportOptions = true },
-                )
-                RoundDropdownMenu(showImportOptions, { showImportOptions = false }) { dismiss ->
-                    RoundDropdownMenuItem(stringResource(R.string.select_new_source), onClick = {
-                        dismiss(); onIntent(BookSourceIntent.SelectImportStatus(ImportStatus.New))
-                    })
-                    RoundDropdownMenuItem(stringResource(R.string.select_update_source), onClick = {
-                        dismiss(); onIntent(BookSourceIntent.SelectImportStatus(ImportStatus.Update))
-                    })
-                    RoundDropdownMenuItem(
-                        text = stringResource(R.string.keep_original_name),
-                        isSelected = importSuccess?.keepOriginalName == true,
-                        modifier = Modifier.semantics {
-                            this.selected = importSuccess?.keepOriginalName == true
-                        },
-                        onClick = { onIntent(BookSourceIntent.SetImportKeepName(importSuccess?.keepOriginalName != true)) },
-                    )
-                    RoundDropdownMenuItem(
-                        text = stringResource(R.string.keep_group),
-                        isSelected = importSuccess?.keepOriginalGroup == true,
-                        modifier = Modifier.semantics {
-                            this.selected = importSuccess?.keepOriginalGroup == true
-                        },
-                        onClick = { onIntent(BookSourceIntent.SetImportKeepGroup(importSuccess?.keepOriginalGroup != true)) },
-                    )
-                    RoundDropdownMenuItem(
-                        text = stringResource(R.string.keep_enable),
-                        isSelected = importSuccess?.keepOriginalEnable == true,
-                        modifier = Modifier.semantics {
-                            this.selected = importSuccess?.keepOriginalEnable == true
-                        },
-                        onClick = { onIntent(BookSourceIntent.SetImportKeepEnable(importSuccess?.keepOriginalEnable != true)) },
-                    )
-                    RoundDropdownMenuItem(stringResource(R.string.diy_source_group), onClick = {
-                        dismiss(); showCustomGroup = true
-                    })
-                }
-            }
+        configContent = {
+            SwitchSettingItem(
+                title = stringResource(R.string.keep_original_name),
+                checked = importSuccess?.keepOriginalName == true,
+                onCheckedChange = { onIntent(BookSourceIntent.SetImportKeepName(it)) },
+            )
+            SwitchSettingItem(
+                title = stringResource(R.string.keep_group),
+                checked = importSuccess?.keepOriginalGroup == true,
+                onCheckedChange = { onIntent(BookSourceIntent.SetImportKeepGroup(it)) },
+            )
+            SwitchSettingItem(
+                title = stringResource(R.string.keep_enable),
+                checked = importSuccess?.keepOriginalEnable == true,
+                onCheckedChange = { onIntent(BookSourceIntent.SetImportKeepEnable(it)) },
+            )
+            SettingItem(
+                title = stringResource(R.string.diy_source_group),
+                option = importSuccess?.customGroup?.takeIf { it.isNotBlank() },
+                onClick = { showCustomGroup = true },
+            )
+            SettingItem(
+                title = stringResource(R.string.select_new_source),
+                onClick = { onIntent(BookSourceIntent.SelectImportStatus(ImportStatus.New)) },
+            )
+            SettingItem(
+                title = stringResource(R.string.select_update_source),
+                onClick = { onIntent(BookSourceIntent.SelectImportStatus(ImportStatus.Update)) },
+            )
         },
         itemTitle = { it.bookSourceName },
         itemSubtitle = { it.bookSourceUrl },
@@ -314,6 +318,7 @@ fun BookSourceScreen(
         show = showCustomGroup,
         initialGroup = importSuccess?.customGroup.orEmpty(),
         initialAdd = importSuccess?.isAddGroup == true,
+        groups = state.groups,
         onDismissRequest = { showCustomGroup = false },
         onConfirm = { group, add ->
             showCustomGroup = false
@@ -335,12 +340,22 @@ fun BookSourceScreen(
     CheckSourceBottomSheet(
         show = checkSheet == CheckSheet.Settings,
         timeoutSeconds = checkOptionsDraft.timeoutSeconds,
+        threadCount = checkOptionsDraft.threadCount,
+        writeSourceComment = checkOptionsDraft.writeSourceComment,
+        quickMode = checkOptionsDraft.quickMode,
+        checkDomain = checkOptionsDraft.checkDomain,
         checkSearch = checkOptionsDraft.checkSearch,
         checkDiscovery = checkOptionsDraft.checkDiscovery,
         checkInfo = checkOptionsDraft.checkInfo,
         checkCategory = checkOptionsDraft.checkCategory,
         checkContent = checkOptionsDraft.checkContent,
         onTimeoutChange = { checkOptionsDraft = checkOptionsDraft.copy(timeoutSeconds = it) },
+        onThreadCountChange = { checkOptionsDraft = checkOptionsDraft.copy(threadCount = it) },
+        onWriteSourceCommentChange = {
+            checkOptionsDraft = checkOptionsDraft.copy(writeSourceComment = it)
+        },
+        onQuickModeChange = { checkOptionsDraft = checkOptionsDraft.copy(quickMode = it) },
+        onCheckDomainChange = { checkOptionsDraft = checkOptionsDraft.copy(checkDomain = it) },
         onCheckSearchChange = { enabled ->
             checkOptionsDraft = checkOptionsDraft.copy(
                 checkSearch = enabled,
@@ -401,14 +416,18 @@ fun BookSourceScreen(
             onIntent(BookSourceIntent.RemoveFromGroup(selectedIds, it)); removeGroup = false
         })
     GroupManageBottomSheet(
-        groupManage, state.groups, { groupManage = false },
+        show = groupManage,
+        groups = state.groups,
+        onDismissRequest = { groupManage = false },
         onUpdateGroup = { old, new -> onIntent(BookSourceIntent.UpdateGroup(old, new)) },
-        onDeleteGroup = { onIntent(BookSourceIntent.DeleteGroup(it)) }
+        onDeleteGroup = { onIntent(BookSourceIntent.DeleteGroup(it)) },
+        onDeleteGroups = { onIntent(BookSourceIntent.DeleteGroups(it)) }
     )
     AppAlertDialog(
         deleteIds,
         { deleteIds = null },
         stringResource(R.string.delete),
+        text = stringResource(R.string.sure_del),
         confirmText = stringResource(R.string.ok),
         onConfirm = { ids -> onIntent(BookSourceIntent.Delete(ids)); deleteIds = null },
         dismissText = stringResource(R.string.cancel),
@@ -508,58 +527,87 @@ fun BookSourceScreen(
                 showExportSheet = true
             },
         ),
-        onDeleteSelected = { deleteIds = it as Set<String> },
-        dropDownMenuContent = { dismiss ->
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.group_manage),
-                onClick = { dismiss(); groupManage = true })
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.import_local),
-                onClick = {
-                    dismiss(); importDocument.launch(
-                    arrayOf(
-                        "application/json",
-                        "text/plain",
-                        "text/*"
-                    )
+        onDeleteSelected = {
+            @Suppress("UNCHECKED_CAST")
+            onIntent(BookSourceIntent.Delete(it as Set<String>))
+        },
+        menuGroups = persistentListOf(
+            AppActionGroup(
+                id = "source_actions",
+                actions = persistentListOf(
+                    AppAction("group_manage", stringResource(R.string.group_manage)),
+                    AppAction("import_local", stringResource(R.string.import_local)),
+                    AppAction("import_by_qr_code", stringResource(R.string.import_by_qr_code)),
+                    AppAction("import_on_line", stringResource(R.string.import_on_line)),
+                    AppAction(
+                        "group_sources_by_domain",
+                        stringResource(R.string.group_sources_by_domain),
+                        selected = state.groupByDomain,
+                    ),
+                ),
+            ),
+            AppActionGroup(
+                id = "source_sort",
+                actions = persistentListOf(
+                    AppAction(
+                        "sort_manual", stringResource(R.string.sort_manual),
+                        selected = state.sort == BookSourceSort.Default,
+                    ),
+                    AppAction(
+                        "sort_auto", stringResource(R.string.sort_auto),
+                        selected = state.sort == BookSourceSort.Weight,
+                    ),
+                    AppAction(
+                        "sort_by_name", stringResource(R.string.sort_by_name),
+                        selected = state.sort == BookSourceSort.Name,
+                    ),
+                    AppAction(
+                        "sort_by_url", stringResource(R.string.sort_by_url),
+                        selected = state.sort == BookSourceSort.Url,
+                    ),
+                    AppAction(
+                        "sort_by_lastUpdateTime", stringResource(R.string.sort_by_lastUpdateTime),
+                        selected = state.sort == BookSourceSort.Update,
+                    ),
+                    AppAction(
+                        "sort_by_respondTime", stringResource(R.string.sort_by_respondTime),
+                        selected = state.sort == BookSourceSort.Respond,
+                    ),
+                    AppAction(
+                        "is_enabled", stringResource(R.string.is_enabled),
+                        selected = state.sort == BookSourceSort.Enable,
+                    ),
+                    AppAction(
+                        "sort_desc", stringResource(R.string.sort_desc),
+                        selected = !state.sortAscending,
+                    ),
+                ),
+            ),
+        ),
+        onMenuAction = { id ->
+            val sort = when (id) {
+                "sort_manual" -> BookSourceSort.Default
+                "sort_auto" -> BookSourceSort.Weight
+                "sort_by_name" -> BookSourceSort.Name
+                "sort_by_url" -> BookSourceSort.Url
+                "sort_by_lastUpdateTime" -> BookSourceSort.Update
+                "sort_by_respondTime" -> BookSourceSort.Respond
+                "is_enabled" -> BookSourceSort.Enable
+                else -> null
+            }
+            when {
+                sort != null -> onIntent(BookSourceIntent.SetSort(sort))
+                id == "sort_desc" -> onIntent(BookSourceIntent.ToggleSortDirection)
+                id == "group_manage" -> groupManage = true
+                id == "import_local" -> importDocument.launch(
+                    arrayOf("application/json", "text/plain", "text/*")
                 )
-                })
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.import_on_line),
-                onClick = { dismiss(); showOnlineImport = true })
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.group_sources_by_domain),
-                isSelected = state.groupByDomain,
-                modifier = Modifier.semantics { this.selected = state.groupByDomain },
-                onClick = { dismiss(); onIntent(BookSourceIntent.ToggleGroupByDomain) },
-            )
-            PillDivider()
-            SortMenuItem(R.string.sort_manual, BookSourceSort.Default, state, dismiss, onIntent)
-            SortMenuItem(R.string.sort_auto, BookSourceSort.Weight, state, dismiss, onIntent)
-            SortMenuItem(R.string.sort_by_name, BookSourceSort.Name, state, dismiss, onIntent)
-            SortMenuItem(R.string.sort_by_url, BookSourceSort.Url, state, dismiss, onIntent)
-            SortMenuItem(
-                R.string.sort_by_lastUpdateTime,
-                BookSourceSort.Update,
-                state,
-                dismiss,
-                onIntent
-            )
-            SortMenuItem(
-                R.string.sort_by_respondTime,
-                BookSourceSort.Respond,
-                state,
-                dismiss,
-                onIntent
-            )
-            SortMenuItem(R.string.is_enabled, BookSourceSort.Enable, state, dismiss, onIntent)
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.sort_desc),
-                isSelected = !state.sortAscending,
-                modifier = Modifier.semantics { this.selected = !state.sortAscending },
-                onClick = { dismiss(); onIntent(BookSourceIntent.ToggleSortDirection) },
-            )
-        }
+                id == "import_by_qr_code" -> qrCodeImport.launch(null)
+                id == "import_on_line" -> showOnlineImport = true
+                id == "group_sources_by_domain" ->
+                    onIntent(BookSourceIntent.ToggleGroupByDomain)
+            }
+        },
     ) { padding ->
         Box(Modifier.fillMaxSize()) {
             FastScrollLazyColumn(
@@ -632,23 +680,31 @@ fun BookSourceScreen(
                             },
                             title = item.name,
                             supportingContent = if (
-                                item.group != null || item.checkMessage != null
+                                item.group != null || item.checkMessage != null || item.hasExploreUrl
                             ) {
                                 {
-                                    Column {
-                                        item.group?.let { group ->
-                                            AppText(
-                                                text = group,
-                                                style = LegadoTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (item.hasExploreUrl) {
+                                            DiscoveryIndicator(item.enabledExplore)
                                         }
-                                        item.checkMessage?.let { message ->
-                                            AppText(
-                                                text = message,
-                                                style = LegadoTheme.typography.bodySmall,
-                                            )
+                                        Column {
+                                            item.group?.let { group ->
+                                                AppText(
+                                                    text = group,
+                                                    style = LegadoTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            item.checkMessage?.let { message ->
+                                                AppText(
+                                                    text = message,
+                                                    style = LegadoTheme.typography.bodySmall,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -718,6 +774,7 @@ private fun BookSourceImportGroupDialog(
     show: Boolean,
     initialGroup: String,
     initialAdd: Boolean,
+    groups: ImmutableList<String>,
     onDismissRequest: () -> Unit,
     onConfirm: (String, Boolean) -> Unit,
 ) {
@@ -736,6 +793,20 @@ private fun BookSourceImportGroupDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
+                val query = group.trim()
+                val suggestions = remember(groups, query) {
+                    groups.filter { it != query && it.contains(query, ignoreCase = true) }
+                }
+                if (suggestions.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(suggestions, key = { it }) { suggestion ->
+                            ActionChip(
+                                label = suggestion,
+                                onClick = { group = suggestion },
+                            )
+                        }
+                    }
+                }
                 SwitchSettingItem(
                     title = stringResource(R.string.add_group),
                     checked = add,
@@ -758,25 +829,22 @@ private fun CheckBookSourceSheet(
     onOpenSettings: () -> Unit,
     onConfirm: (Set<String>, String, BookSourceCheckOptionsUi) -> Unit,
 ) {
-    var keyword by remember(sourceIds) { mutableStateOf("我的") }
+    val defaultKeyword = stringResource(R.string.book_source_check_default_keyword)
+    var keyword by remember(sourceIds, defaultKeyword) { mutableStateOf(defaultKeyword) }
     AppModalBottomSheet(
         data = sourceIds,
         onDismissRequest = onDismissRequest,
         title = stringResource(R.string.check_book_source),
-        startAction = {
-            MediumTonalButton(
-                icon = AppIcons.Settings,
-                contentDescription = stringResource(R.string.check_source_config),
-                onClick = onOpenSettings,
-            )
-        },
-        endAction = {
-            MediumTonalButton(
-                icon = AppIcons.Check,
-                contentDescription = stringResource(R.string.check_book_source),
-                onClick = { sourceIds?.let { onConfirm(it, keyword.trim(), options) } },
-            )
-        },
+        startSheetAction = SheetAction(
+            onClick = onOpenSettings,
+            icon = AppIcons.Settings,
+            contentDescription = stringResource(R.string.check_source_config),
+        ),
+        endSheetAction = SheetAction(
+            onClick = { sourceIds?.let { onConfirm(it, keyword.trim(), options) } },
+            icon = AppIcons.Check,
+            contentDescription = stringResource(R.string.check_book_source),
+        ),
     ) {
         AppTextField(
             value = keyword,
@@ -788,6 +856,25 @@ private fun CheckBookSourceSheet(
             singleLine = true,
         )
     }
+}
+
+/**
+ * 书源发现状态标志：有发现且已启用为绿点，有发现但未启用为红点，无发现不显示标志。
+ * 标志位于条目信息行（分组名 / 校验信息行）开头。状态文案已由条目 contentDescription
+ * 描述，这里仅作装饰性渲染。
+ */
+@Composable
+private fun DiscoveryIndicator(enabledExplore: Boolean) {
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(
+                colorResource(
+                    if (enabledExplore) R.color.md_green_500 else R.color.md_red_400
+                )
+            )
+    )
 }
 
 private enum class CheckSheet { Run, Settings }
@@ -804,66 +891,54 @@ private fun BookSourceItemMenu(
     onDelete: () -> Unit,
     onSetExploreEnabled: (Boolean) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
+    val moreActions = buildList {
+        if (canMoveToEdge) {
+            add(AppAction(id = "to_top", label = stringResource(R.string.to_top)))
+            add(AppAction(id = "to_bottom", label = stringResource(R.string.to_bottom)))
+        }
+        if (item.hasLoginUrl) {
+            add(AppAction(id = "login", label = stringResource(R.string.login)))
+        }
+        add(AppAction(id = "search", label = stringResource(R.string.search)))
+        add(AppAction(id = "debug", label = stringResource(R.string.debug)))
+        add(AppAction(id = "delete", label = stringResource(R.string.delete)))
+        if (item.hasExploreUrl) {
+            add(
+                AppAction(
+                    id = "toggle_explore",
+                    label = stringResource(
+                        if (item.enabledExplore) R.string.disable_explore
+                        else R.string.enable_explore
+                    ),
+                )
+            )
+        }
+    }.toImmutableList()
+    AppActionMenu(
+        groups = persistentListOf(
+            AppActionGroup(id = "book_source_actions", actions = moreActions),
+        ),
+        onAction = { id ->
+            when (id) {
+                "to_top" -> onMoveToEdge(true)
+                "to_bottom" -> onMoveToEdge(false)
+                "login" -> onLogin()
+                "search" -> onSearch()
+                "debug" -> onDebug()
+                "delete" -> onDelete()
+                "toggle_explore" -> onSetExploreEnabled(!item.enabledExplore)
+            }
+        },
+        anchor = AppMenuAnchor.Row,
+        title = stringResource(R.string.menu),
+    ) {
         SmallPlainButton(
+            onClick = null,
             icon = AppIcons.MoreVert,
             contentDescription = stringResource(R.string.menu),
-            onClick = { expanded = true },
         )
-        RoundDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) { dismiss ->
-            if (canMoveToEdge) {
-                RoundDropdownMenuItem(stringResource(R.string.to_top), onClick = {
-                    dismiss(); onMoveToEdge(true)
-                })
-                RoundDropdownMenuItem(stringResource(R.string.to_bottom), onClick = {
-                    dismiss(); onMoveToEdge(false)
-                })
-            }
-            if (item.hasLoginUrl) {
-                RoundDropdownMenuItem(stringResource(R.string.login), onClick = {
-                    dismiss(); onLogin()
-                })
-            }
-            RoundDropdownMenuItem(stringResource(R.string.search), onClick = {
-                dismiss(); onSearch()
-            })
-            RoundDropdownMenuItem(stringResource(R.string.debug), onClick = {
-                dismiss(); onDebug()
-            })
-            RoundDropdownMenuItem(stringResource(R.string.delete), onClick = {
-                dismiss(); onDelete()
-            })
-            if (item.hasExploreUrl) {
-                RoundDropdownMenuItem(
-                    text = stringResource(
-                        if (item.enabledExplore) R.string.disable_explore else R.string.enable_explore
-                    ),
-                    onClick = {
-                        dismiss(); onSetExploreEnabled(!item.enabledExplore)
-                    },
-                )
-            }
-        }
     }
 }
-
-@Composable
-private fun SortMenuItem(
-    textRes: Int,
-    sort: BookSourceSort,
-    state: BookSourceUiState,
-    dismiss: () -> Unit,
-    onIntent: (BookSourceIntent) -> Unit,
-) = RoundDropdownMenuItem(
-    text = stringResource(textRes),
-    isSelected = state.sort == sort,
-    modifier = Modifier.semantics { this.selected = state.sort == sort },
-    onClick = { dismiss(); onIntent(BookSourceIntent.SetSort(sort)) },
-)
 
 @Composable
 private fun BookSourceGroupFilterSheet(

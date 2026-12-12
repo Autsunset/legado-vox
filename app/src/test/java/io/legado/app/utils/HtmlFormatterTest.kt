@@ -1,9 +1,11 @@
 package io.legado.app.utils
 
+import io.legado.app.constant.AppLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URL
 
 class HtmlFormatterTest {
 
@@ -53,6 +55,83 @@ class HtmlFormatterTest {
             "　　第一段\n　　第二段",
             HtmlFormatter.formatDisplayText("第一段\n第二段")
         )
+    }
+
+    @Test
+    fun formatDisplayText_doesNotDoubleEscapePlainText() {
+        assertEquals(
+            "　　【头部大厂&连续创业者写的书】",
+            HtmlFormatter.formatDisplayText("【头部大厂&连续创业者写的书】")
+        )
+    }
+
+    @Test
+    fun formatDisplayText_unescapesEntitiesFromSource() {
+        assertEquals("　　A&B", HtmlFormatter.formatDisplayText("A&amp;B"))
+        assertEquals("　　版权©所有", HtmlFormatter.formatDisplayText("版权&copy;所有"))
+    }
+
+    @Test
+    fun formatDisplayText_keepsStrayAngleBracketsAsText() {
+        assertEquals(
+            "　　战力 1<2 且 3>2",
+            HtmlFormatter.formatDisplayText("战力 1<2 且 3>2")
+        )
+    }
+
+    @Test
+    fun formatReadableText_doesNotDoubleEscapeEntities() {
+        assertEquals("A&B", HtmlFormatter.formatReadableText("A&B"))
+        assertEquals("A&B", HtmlFormatter.formatReadableText("<useweb>A&B</useweb>"))
+    }
+
+    @Test
+    fun textForWordCount_excludesImageMarkupAndNonReadableElements() {
+        val result = HtmlFormatter.textForWordCount(
+            "<p>正文</p><img src=\"https://example.com/cover.jpg\" alt=\"封面\"><script>ignored()</script><style>.hidden {}</style>"
+        )
+
+        assertEquals("正文", result)
+    }
+
+    /**
+     * #2593：气泡地址没有远程资源，格式化正文时不能拿它拼 URL。
+     * 当前实现会进 `URL(base, "dp:4")` 抛 unknown protocol 并写一条 AppLog，
+     * 段评越多的章节刷得越多；这里只要求原样保留、不抛异常。
+     */
+    @Test
+    fun formatKeepImg_keepsNativeParagraphBubbleSrc() {
+        val bubble = "dp:4,{\"click\":\"jjParaOpen(2416557,2,1,4)\"}"
+        AppLog.clear()
+        val result = HtmlFormatter.formatKeepImg(
+            "正文<img src=\"$bubble\">",
+            URL("https://example.com/chapter/1")
+        )
+
+        assertTrue(result.contains("正文"))
+        assertTrue(result.contains(bubble))
+        assertFalse(AppLog.logs.any { it.second.contains("网址拼接出错") })
+    }
+
+    @Test
+    fun formatKeepImg_keepsBubbleSchemeSrc() {
+        val bubble = "bubble://paragraph?num=3"
+        val result = HtmlFormatter.formatKeepImg(
+            "正文<img src=\"$bubble\">",
+            URL("https://example.com/chapter/1")
+        )
+
+        assertTrue(result.contains(bubble))
+    }
+
+    @Test
+    fun formatKeepImg_stillResolvesRegularImageSrc() {
+        val result = HtmlFormatter.formatKeepImg(
+            "正文<img src=\"/images/a.jpg\">",
+            URL("https://example.com/chapter/1")
+        )
+
+        assertTrue(result.contains("src=\"https://example.com/images/a.jpg\""))
     }
 
     @Test

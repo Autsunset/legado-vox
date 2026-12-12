@@ -30,10 +30,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.BorderColor
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PlaylistAdd
+import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
@@ -64,7 +78,7 @@ import coil3.compose.AsyncImage
 import io.legado.app.R
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.ProvideAppDensity
-import io.legado.app.ui.widget.components.card.NormalCard
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.text.AppText
 import kotlin.math.roundToInt
 
@@ -72,8 +86,10 @@ import kotlin.math.roundToInt
 fun TextActionSelectionMenu(
     menuState: TextMenuState?,
     expandTextMenu: Boolean,
+    showSelectMenuIcon: Boolean,
     onDismiss: () -> Unit,
     onItemClick: (ActionMenuItem) -> Unit,
+    onOpenQuickMarking: () -> Boolean,
     onOpenManage: () -> Unit
 ) {
 
@@ -88,9 +104,8 @@ fun TextActionSelectionMenu(
 
     val localDensity = LocalDensity.current
     val containerSize = LocalWindowInfo.current.containerSize
-    val maxMenuWidth = with(localDensity){ containerSize.width.toDp() } - 32.dp
+    val menuCardWidth = with(localDensity) { containerSize.width.toDp() } - 32.dp
     val menuShadowPadding = 12.dp
-    val menuCardMaxWidth = maxMenuWidth - menuShadowPadding * 2
     var showMoreMenu by remember { mutableStateOf(false) }
     var moreMenuAnchor by remember { mutableStateOf<IntRect?>(null) }
     val view = LocalView.current
@@ -98,13 +113,22 @@ fun TextActionSelectionMenu(
     val moreVisibilityState = remember { MutableTransitionState(false) }
     moreVisibilityState.targetState = showMoreMenu
     LaunchedEffect(menuState) {
-        if (menuState == null) showMoreMenu = false
+        if (menuState == null) {
+            showMoreMenu = false
+        }
     }
     val draftItems = displayedMenuState.items
 
     val primaryItems = remember(draftItems) { draftItems.filter { it.showState == 0 } }
     val collapsedItems = remember(draftItems) { draftItems.filter { it.showState == 1 } }
     val activeMultiItems = remember(draftItems) { draftItems.filter { it.showState == 0 || it.showState == 1 } }
+    val handleItemClick: (ActionMenuItem) -> Unit = handleItemClick@{ item ->
+        if (item.id == R.id.menu_mark && onOpenQuickMarking()) {
+            showMoreMenu = false
+        } else if (item.id != R.id.menu_mark) {
+            onItemClick(item)
+        }
+    }
 
     val density = localDensity.density
     val shadowPaddingPx = with(localDensity) { menuShadowPadding.roundToPx() }
@@ -136,31 +160,31 @@ fun TextActionSelectionMenu(
 
             AnimatedVisibility(
                 visibleState = visibilityState,
-                enter = fadeIn(animationSpec = tween(360)) + scaleIn(
-                    initialScale = 0.94f,
-                    animationSpec = tween(400),
-                ),
-                exit = fadeOut(animationSpec = tween(320)) + scaleOut(
-                    targetScale = 0.96f,
-                    animationSpec = tween(280),
-                ),
+                enter = SelectionMenuMotion.enter(),
+                exit = SelectionMenuMotion.exit(),
             ) {
                 if (expandTextMenu) {
                     Box(modifier = Modifier.padding(menuShadowPadding)) {
-                        NormalCard(
-                            modifier = Modifier.widthIn(max = menuCardMaxWidth),
-                            containerColor = LegadoTheme.colorScheme.surfaceBright,
-                            elevation = 12.dp,
-                            cornerRadius = 12.dp,
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = menuCardWidth)
+                                .wrapContentWidth(Alignment.Start)
                         ) {
-                            MultiLineMenuView(
-                                items = activeMultiItems,
-                                onItemClick = onItemClick,
-                                onManageClick = {
-                                    onDismiss()
-                                    onOpenManage()
-                                }
-                            )
+                            ReaderSelectionMenuSurface(
+                                modifier = Modifier.wrapContentWidth(Alignment.Start),
+                                elevation = 12.dp,
+                                cornerRadius = 12.dp,
+                            ) {
+                                MultiLineMenuView(
+                                    items = activeMultiItems,
+                                    showIcons = showSelectMenuIcon,
+                                    onItemClick = handleItemClick,
+                                    onManageClick = {
+                                        onDismiss()
+                                        onOpenManage()
+                                    }
+                                )
+                            }
                         }
                     }
                 } else {
@@ -185,23 +209,29 @@ fun TextActionSelectionMenu(
                             }
                             .padding(menuShadowPadding),
                     ) {
-                        NormalCard(
-                            modifier = Modifier.widthIn(max = menuCardMaxWidth),
-                            containerColor = LegadoTheme.colorScheme.surfaceBright,
-                            elevation = 6.dp,
-                            cornerRadius = 12.dp,
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = menuCardWidth)
+                                .wrapContentWidth(Alignment.Start)
                         ) {
-                            QuickMenuView(
-                                items = primaryItems,
-                                hasMore = collapsedItems.isNotEmpty(),
-                                onItemClick = onItemClick,
-                                onMoreClick = { showMoreMenu = true },
-                                onMoreAnchorChanged = { moreMenuAnchor = it },
-                                onSettingsClick = {
-                                    onDismiss()
-                                    onOpenManage()
-                                }
-                            )
+                            ReaderSelectionMenuSurface(
+                                modifier = Modifier.wrapContentWidth(Alignment.Start),
+                                elevation = 6.dp,
+                                cornerRadius = 12.dp,
+                            ) {
+                                QuickMenuView(
+                                    items = primaryItems,
+                                    hasMore = collapsedItems.isNotEmpty(),
+                                    showIcons = showSelectMenuIcon,
+                                    onItemClick = handleItemClick,
+                                    onMoreClick = { showMoreMenu = true },
+                                    onMoreAnchorChanged = { moreMenuAnchor = it },
+                                    onSettingsClick = {
+                                        onDismiss()
+                                        onOpenManage()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -251,15 +281,15 @@ fun TextActionSelectionMenu(
                     Box(
                         modifier = Modifier.padding(menuShadowPadding),
                     ) {
-                        NormalCard(
-                            modifier = Modifier.widthIn(max = menuCardMaxWidth),
-                            containerColor = LegadoTheme.colorScheme.surfaceBright,
+                        ReaderSelectionMenuSurface(
+                            modifier = Modifier.widthIn(max = menuCardWidth),
                             elevation = 6.dp,
                             cornerRadius = 12.dp,
                         ) {
                             MoreMenuView(
                                 items = collapsedItems,
-                                onItemClick = onItemClick,
+                                showIcons = showSelectMenuIcon,
+                                onItemClick = handleItemClick,
                                 onBack = { showMoreMenu = false },
                                 onManageClick = {
                                     onDismiss()
@@ -277,6 +307,7 @@ fun TextActionSelectionMenu(
 @Composable
 private fun MultiLineMenuView(
     items: List<ActionMenuItem>,
+    showIcons: Boolean,
     onItemClick: (ActionMenuItem) -> Unit,
     onManageClick: () -> Unit
 ) {
@@ -290,6 +321,7 @@ private fun MultiLineMenuView(
         items.forEach { item ->
             QuickMenuItem(
                 item = item,
+                showIcon = showIcons,
                 onClick = { onItemClick(item) },
                 verticalPadding = 12.dp,
             )
@@ -301,7 +333,7 @@ private fun MultiLineMenuView(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
+            AppIcon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = stringResource(R.string.edit_menu_items),
                 tint = LegadoTheme.colorScheme.onSurface,
@@ -320,6 +352,7 @@ private fun MultiLineMenuView(
 private fun QuickMenuView(
     items: List<ActionMenuItem>,
     hasMore: Boolean,
+    showIcons: Boolean,
     onItemClick: (ActionMenuItem) -> Unit,
     onMoreClick: () -> Unit,
     onMoreAnchorChanged: (IntRect) -> Unit,
@@ -339,6 +372,7 @@ private fun QuickMenuView(
             ) { index, item ->
                 QuickMenuItem(
                     item = item,
+                    showIcon = showIcons,
                     onClick = { onItemClick(item) },
                     startPadding = if (index == 0) 16.dp else 10.dp,
                     endPadding = 8.dp,
@@ -370,7 +404,7 @@ private fun QuickMenuView(
                 .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
+            AppIcon(
                 imageVector = if (hasMore) Icons.Default.MoreVert else Icons.Default.Settings,
                 contentDescription = stringResource(if (hasMore) R.string.more_menu else R.string.setting),
                 tint = LegadoTheme.colorScheme.onSurface,
@@ -383,12 +417,13 @@ private fun QuickMenuView(
 @Composable
 private fun QuickMenuItem(
     item: ActionMenuItem,
+    showIcon: Boolean,
     onClick: () -> Unit,
     startPadding: androidx.compose.ui.unit.Dp = 16.dp,
     endPadding: androidx.compose.ui.unit.Dp = 16.dp,
     verticalPadding: androidx.compose.ui.unit.Dp = 12.dp,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .clickable(onClick = onClick)
             .padding(
@@ -397,9 +432,19 @@ private fun QuickMenuItem(
                 top = verticalPadding,
                 bottom = verticalPadding,
             ),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        if (item.iconDrawable != null) {
+        val builtInIcon = if (showIcon) item.builtInIcon() else null
+        if (builtInIcon != null) {
+            AppIcon(
+                imageVector = builtInIcon,
+                contentDescription = item.title,
+                tint = LegadoTheme.colorScheme.onSurface,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        } else if (showIcon && item.iconDrawable != null) {
             AsyncImage(
                 model = item.iconDrawable,
                 contentDescription = item.title,
@@ -407,7 +452,7 @@ private fun QuickMenuItem(
                     .size(16.dp)
             )
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.height(3.dp))
         }
         AppText(
             text = item.title,
@@ -420,6 +465,7 @@ private fun QuickMenuItem(
 @Composable
 private fun MoreMenuView(
     items: List<ActionMenuItem>,
+    showIcons: Boolean,
     onItemClick: (ActionMenuItem) -> Unit,
     onBack: () -> Unit,
     onManageClick: () -> Unit
@@ -437,7 +483,7 @@ private fun MoreMenuView(
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            Icon(
+            AppIcon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(R.string.back),
                 tint = LegadoTheme.colorScheme.onSurface,
@@ -460,7 +506,7 @@ private fun MoreMenuView(
                 .fillMaxWidth()
         ) {
             items.forEach { item ->
-                MoreMenuItem(item = item, onClick = { onItemClick(item) })
+                MoreMenuItem(item = item, showIcon = showIcons, onClick = { onItemClick(item) })
             }
         }
 
@@ -479,7 +525,7 @@ private fun MoreMenuView(
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
+            AppIcon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = stringResource(R.string.edit_menu_items),
                 tint = LegadoTheme.colorScheme.onSurface,
@@ -498,6 +544,7 @@ private fun MoreMenuView(
 @Composable
 private fun MoreMenuItem(
     item: ActionMenuItem,
+    showIcon: Boolean,
     onClick: () -> Unit
 ) {
     Row(
@@ -507,7 +554,16 @@ private fun MoreMenuItem(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (item.iconDrawable != null) {
+        val builtInIcon = if (showIcon) item.builtInIcon() else null
+        if (builtInIcon != null) {
+            AppIcon(
+                imageVector = builtInIcon,
+                contentDescription = item.title,
+                tint = LegadoTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+        } else if (showIcon && item.iconDrawable != null) {
             AsyncImage(
                 model = item.iconDrawable,
                 contentDescription = item.title,
@@ -521,6 +577,25 @@ private fun MoreMenuItem(
             style = LegadoTheme.typography.labelMedium
         )
     }
+}
+
+private fun ActionMenuItem.builtInIcon(): ImageVector? = when (id) {
+    R.id.menu_copy -> Icons.Outlined.ContentCopy
+    R.id.menu_share_str -> Icons.Outlined.Share
+    R.id.menu_browser -> Icons.Outlined.Language
+    R.id.menu_aloud -> Icons.AutoMirrored.Outlined.VolumeUp
+    R.id.menu_bookmark -> Icons.Outlined.Bookmark
+    R.id.menu_mark -> Icons.Outlined.BorderColor
+    R.id.menu_extend_selection -> Icons.AutoMirrored.Outlined.ArrowForward
+    R.id.menu_dict -> Icons.AutoMirrored.Outlined.MenuBook
+    R.id.menu_replace -> Icons.Outlined.FindReplace
+    R.id.menu_edit -> Icons.Outlined.Edit
+    R.id.menu_ai_clean, R.id.menu_ai_rewrite -> Icons.Outlined.SmartToy
+    R.id.menu_search_content -> Icons.Outlined.Search
+    // 手动分配背景音乐场景：两个都是音乐图标，前/后靠文案区分
+    R.id.menu_insert_bgm_before -> Icons.Outlined.QueueMusic
+    R.id.menu_insert_bgm_after -> Icons.Outlined.PlaylistAdd
+    else -> null
 }
 
 
@@ -569,7 +644,15 @@ private class MoreMenuPositionProvider(
     }
 }
 
-private class TextMenuPositionProvider(
+/**
+ * 选区浮层的落位规则：**默认贴着选区下沿展开**，并把整个选区与末端选择柄留在浮层之外。
+ * 只有选区贴近窗口底部、下方放不下卡片时才上翻，此时末行压在选区上沿；上下都放不下时
+ * 仍贴选区下沿，由末尾的 clamp 兜底。
+ *
+ * 笔记卡片可固定 [preferBelow]，避免输入增长或 IME 动画触发上下翻转；[availableBounds]
+ * 用宿主窗口坐标提供扣除系统栏和输入法后的区域，与卡片的测量约束共用。
+ */
+internal class TextMenuPositionProvider(
     private val density: Float,
     private val startX: Int,
     private val startTopY: Int,
@@ -577,6 +660,8 @@ private class TextMenuPositionProvider(
     private val endX: Int,
     private val endBottomY: Int,
     private val shadowPadding: Int,
+    private val preferBelow: Boolean? = null,
+    private val availableBounds: (() -> IntRect)? = null,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -590,34 +675,49 @@ private class TextMenuPositionProvider(
         val marginHorizontal = (16 * density).toInt()
         val marginVertical = (12 * density).toInt()
         val textMargin = (4 * density).toInt()
+        // ReaderCanvasSurface 的选择柄圆心挂在行底下 7dp，直径再占 14dp。
+        val cursorHandleClearance = (14 * density).toInt()
+        val bounds = availableBounds?.invoke() ?: IntRect(IntOffset.Zero, windowSize)
+        val right = minOf(bounds.right, windowSize.width)
 
         val cardHeight = popupContentSize.height - shadowPadding * 2
+        val isSpaceEnoughBelowSelection = windowSize.height - endBottomY >
+                cardHeight + textMargin + cursorHandleClearance + marginVertical
         val isSpaceEnoughAtTop = startTopY > cardHeight + textMargin + marginVertical
 
-        if (isSpaceEnoughAtTop) {
+        if (preferBelow == true || (preferBelow == null && isSpaceEnoughBelowSelection)) {
+            x = startX - shadowPadding
+            // 贴选区下沿展开，避开整个选区及末端把手，不能只从首行下方弹出。
+            y = endBottomY + cursorHandleClearance + textMargin - shadowPadding
+        } else if (preferBelow == false || isSpaceEnoughAtTop) {
             x = startX - shadowPadding
             y = startTopY - popupContentSize.height + shadowPadding - textMargin
-        } else if (windowSize.height - startBottomY > cardHeight + textMargin + marginVertical) {
-            x = startX - shadowPadding
-            y = startBottomY + textMargin - shadowPadding
         } else {
             x = endX - shadowPadding
-            y = endBottomY + textMargin - shadowPadding
+            y = endBottomY + cursorHandleClearance + textMargin - shadowPadding
         }
 
-        val minX = marginHorizontal - shadowPadding
-        val minY = marginVertical - shadowPadding
+        val minX = bounds.left + marginHorizontal - shadowPadding
         val finalX = x.coerceIn(
             minX,
-            (windowSize.width - popupContentSize.width - marginHorizontal + shadowPadding)
+            (right - popupContentSize.width - marginHorizontal + shadowPadding)
                 .coerceAtLeast(minX),
         )
-        val finalY = y.coerceIn(
-            minY,
-            (windowSize.height - popupContentSize.height - marginVertical + shadowPadding)
-                .coerceAtLeast(minY),
-        )
+        val finalY = constrainPositionY(y, windowSize, popupContentSize)
 
         return IntOffset(finalX, finalY)
+    }
+
+    /** 最终目标限制在可见区域内，动画期间的位置由调用方控制。 */
+    private fun constrainPositionY(y: Int, windowSize: IntSize, popupContentSize: IntSize): Int {
+        val bounds = availableBounds?.invoke() ?: IntRect(IntOffset.Zero, windowSize)
+        val margin = (12 * density).toInt()
+        val minY = bounds.top + margin - shadowPadding
+        val maxY = (minOf(
+            bounds.bottom,
+            windowSize.height
+        ) - popupContentSize.height - margin + shadowPadding)
+            .coerceAtLeast(minY)
+        return y.coerceIn(minY, maxY)
     }
 }

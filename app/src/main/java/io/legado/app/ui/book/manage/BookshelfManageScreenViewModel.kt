@@ -10,11 +10,18 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.repository.BookGroupRepository
+import io.legado.app.data.repository.BookCacheManageRepository
 import io.legado.app.data.repository.BookRepository
 import io.legado.app.data.repository.BookSourceRepository
+import io.legado.app.data.repository.BookshelfRepository
 import io.legado.app.data.repository.SearchRepository
 import io.legado.app.domain.gateway.BookExportSettingsGateway
+import io.legado.app.domain.gateway.BookshelfSettingsGateway
+import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
+import io.legado.app.domain.model.LocalBookshelfSort
 import io.legado.app.domain.model.settings.BookExportSettings
+import io.legado.app.domain.model.manga.MangaExportFormat
+import io.legado.app.feature.bookexport.BookExportOptions
 import io.legado.app.domain.usecase.BatchCacheDownloadUseCase
 import io.legado.app.domain.usecase.BatchChangeSourceCandidate
 import io.legado.app.domain.usecase.BatchChangeSourcePreviewItem
@@ -25,19 +32,21 @@ import io.legado.app.domain.usecase.ChangeSourceMigrationOptions
 import io.legado.app.domain.usecase.ClearBookCacheUseCase
 import io.legado.app.domain.usecase.DeleteBooksUseCase
 import io.legado.app.domain.usecase.UpdateBooksGroupUseCase
-import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.model.CacheBook
 import io.legado.app.service.ExportBookService
-import io.legado.app.ui.config.bookshelfConfig.BookshelfConfig
-import io.legado.app.ui.config.bookshelfConfig.BookshelfManageScreenConfig
-import io.legado.app.ui.config.otherConfig.OtherConfig
 import io.legado.app.ui.main.bookshelf.toLightBook
-import io.legado.app.utils.cnCompare
 import io.legado.app.utils.move
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -45,40 +54,52 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.koin.core.context.GlobalContext
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.max
-import kotlin.math.min
 
-data class BookshelfManageScreenExportConfig(
-    val exportUseReplace: Boolean = true,
-    val enableCustomExport: Boolean = false,
-    val exportNoChapterName: Boolean = false,
-    val exportToWebDav: Boolean = false,
-    val exportPictureFile: Boolean = false,
-    val parallelExportBook: Boolean = false,
-    val exportType: Int = 0,
-    val exportCharset: String = "UTF-8",
-    val bookExportFileName: String? = null,
-    val episodeExportFileName: String = ""
-) {
-    val isCustomEpubExportEnabled: Boolean
-        get() = enableCustomExport && exportType == 1
-}
+private val bookshelfSettingsGateway get() = GlobalContext.get().get<BookshelfSettingsGateway>()
+
+/**
+ * 全选：只覆盖当前列表内的选择，其他分组里已选的书保留（跨分组多选的关键）。
+ */
+internal fun selectionOfSelectVisible(
+    selected: Set<String>,
+    visibleBookUrls: Set<String>
+): Set<String> = (selected - visibleBookUrls) + visibleBookUrls
+
+/**
+ * 反选：只翻转当前列表内的选择，其他分组里已选的书不受影响。
+ */
+internal fun selectionOfInvertVisible(
+    selected: Set<String>,
+    visibleBookUrls: Set<String>
+): Set<String> = (selected - visibleBookUrls) + (visibleBookUrls - selected)
 
 data class BookshelfManageScreenUiState(
     val groupId: Long = -1,
     val groupName: String? = null,
     val groupList: List<BookGroup> = emptyList(),
     val books: List<Book> = emptyList(),
-    val bookSort: Int = BookshelfConfig.bookshelfSort,
-    val bookSortOrder: Int = BookshelfConfig.bookshelfSortOrder,
+    /**
+     * 跨分组选中的书（只以 bookUrl 为准，不按分组分桶）。
+     * 切换分组、进入书籍详情再返回都不会清空它，批量操作因此可以横跨多个分组；
+     * 只有显式清除或书籍本身被删除才会移除。
+     */
+    val selectedBookUrls: ImmutableSet<String> = persistentSetOf(),
+    /**
+     * [selectedBookUrls] 解析出的实体快照，包含不在当前分组列表里的书。
+     * 导出 / 分组掩码 / 删除确认需要实体而不是 url，所以这里从库里回查一次。
+     */
+    val selectedBooks: ImmutableList<Book> = persistentListOf(),
+    val bookSort: Int = bookshelfSettingsGateway.currentSettings.bookshelfSort,
+    val bookSortOrder: Int = bookshelfSettingsGateway.currentSettings.bookshelfSortOrder,
     val isDownloadRunning: Boolean = false,
     val isChangingSource: Boolean = false,
     val changeSourceProgress: String? = null,
@@ -88,7 +109,7 @@ data class BookshelfManageScreenUiState(
     val batchChangeOptions: ChangeSourceMigrationOptions = ChangeSourceMigrationOptions(),
     val cacheVersion: Long = 0,
     val deleteBookOriginal: Boolean = LocalConfig.deleteBookOriginal,
-    val exportConfig: BookshelfManageScreenExportConfig = BookshelfManageScreenExportConfig(),
+    val exportConfig: BookExportOptions = BookExportOptions(),
     val bookSources: ImmutableList<BookSourcePart> = persistentListOf(),
 )
 
@@ -103,6 +124,10 @@ sealed interface BookshelfManageScreenIntent {
     data class ToggleBookDownload(val book: Book) : BookshelfManageScreenIntent
     data class DeleteBookDownload(val bookUrl: String) : BookshelfManageScreenIntent
     data class ClearBookCache(val book: Book) : BookshelfManageScreenIntent
+    data class ToggleBookSelection(val bookUrl: String) : BookshelfManageScreenIntent
+    data class SelectVisibleBooks(val visibleBookUrls: Set<String>) : BookshelfManageScreenIntent
+    data class InvertVisibleBooks(val visibleBookUrls: Set<String>) : BookshelfManageScreenIntent
+    data object ClearBookSelection : BookshelfManageScreenIntent
     data class MoveBooksToGroup(val bookUrls: Set<String>, val groupId: Long) : BookshelfManageScreenIntent
     data class DeleteBooks(val bookUrls: Set<String>, val deleteOriginal: Boolean) : BookshelfManageScreenIntent
     data class ClearCachesForBooks(val bookUrls: Set<String>) : BookshelfManageScreenIntent
@@ -142,6 +167,7 @@ sealed interface BookshelfManageScreenIntent {
     data class SetExportPictureFile(val enabled: Boolean) : BookshelfManageScreenIntent
     data class SetParallelExportBook(val enabled: Boolean) : BookshelfManageScreenIntent
     data class SetExportType(val type: Int) : BookshelfManageScreenIntent
+    data class SetMangaExportFormat(val format: MangaExportFormat) : BookshelfManageScreenIntent
     data class SetExportCharset(val charset: String) : BookshelfManageScreenIntent
     data class SetBookExportFileName(val fileName: String?) : BookshelfManageScreenIntent
     data class SetEpisodeExportFileName(val fileName: String) : BookshelfManageScreenIntent
@@ -156,17 +182,19 @@ sealed interface BookshelfManageScreenEffect {
 class BookshelfManageScreenViewModel(
     application: Application,
     private val bookRepository: BookRepository,
+    private val cacheRepository: BookCacheManageRepository,
+    private val bookshelfRepository: BookshelfRepository,
     private val bookSourceRepository: BookSourceRepository,
     private val bookGroupRepository: BookGroupRepository,
     private val searchRepository: SearchRepository,
-    val bookshelfManageScreenConfig: BookshelfManageScreenConfig,
     private val bookExportSettingsGateway: BookExportSettingsGateway,
     private val batchCacheDownloadUseCase: BatchCacheDownloadUseCase,
     private val cacheBookChaptersUseCase: CacheBookChaptersUseCase,
     private val changeBookSourceUseCase: ChangeBookSourceUseCase,
     private val clearBookCacheUseCase: ClearBookCacheUseCase,
     private val deleteBooksUseCase: DeleteBooksUseCase,
-    private val updateBooksGroupUseCase: UpdateBooksGroupUseCase
+    private val updateBooksGroupUseCase: UpdateBooksGroupUseCase,
+    private val downloadCacheSettingsGateway: DownloadCacheSettingsGateway,
 ) : BaseViewModel(application) {
 
     private companion object {
@@ -184,6 +212,7 @@ class BookshelfManageScreenViewModel(
     private val downloadFailureMessages = ConcurrentHashMap<String, String>()
     private var booksJob: Job? = null
     private var groupsJob: Job? = null
+    private var selectionResolveJob: Job? = null
     private var cacheLoadJob: Job? = null
     private var observersStarted = false
     private val pendingDownloadStatusBookUrls = ConcurrentHashMap.newKeySet<String>()
@@ -215,6 +244,16 @@ class BookshelfManageScreenViewModel(
             is BookshelfManageScreenIntent.ToggleBookDownload -> toggleBookDownload(intent.book)
             is BookshelfManageScreenIntent.DeleteBookDownload -> CacheBook.remove(context, intent.bookUrl)
             is BookshelfManageScreenIntent.ClearBookCache -> clearCacheForBook(intent.book)
+            is BookshelfManageScreenIntent.ToggleBookSelection -> toggleBookSelection(intent.bookUrl)
+            is BookshelfManageScreenIntent.SelectVisibleBooks -> applySelection(
+                selectionOfSelectVisible(_uiState.value.selectedBookUrls, intent.visibleBookUrls)
+            )
+
+            is BookshelfManageScreenIntent.InvertVisibleBooks -> applySelection(
+                selectionOfInvertVisible(_uiState.value.selectedBookUrls, intent.visibleBookUrls)
+            )
+
+            BookshelfManageScreenIntent.ClearBookSelection -> applySelection(emptySet())
             is BookshelfManageScreenIntent.MoveBooksToGroup -> moveBooksToGroup(intent.bookUrls, intent.groupId)
             is BookshelfManageScreenIntent.DeleteBooks -> deleteBooks(intent.bookUrls, intent.deleteOriginal)
             is BookshelfManageScreenIntent.ClearCachesForBooks -> clearCachesForBooks(intent.bookUrls)
@@ -302,6 +341,10 @@ class BookshelfManageScreenViewModel(
                 updateExportSetting { it.copy(exportType = intent.type) }
             }
 
+            is BookshelfManageScreenIntent.SetMangaExportFormat -> {
+                updateExportSetting { it.copy(mangaExportFormat = intent.format) }
+            }
+
             is BookshelfManageScreenIntent.SetExportCharset -> {
                 updateExportSetting { it.copy(exportCharset = intent.charset) }
             }
@@ -312,6 +355,45 @@ class BookshelfManageScreenViewModel(
 
             is BookshelfManageScreenIntent.SetEpisodeExportFileName -> {
                 updateExportSetting { it.copy(episodeExportFileName = intent.fileName) }
+            }
+        }
+    }
+
+    private fun toggleBookSelection(bookUrl: String) {
+        val selected = _uiState.value.selectedBookUrls
+        applySelection(if (selected.contains(bookUrl)) selected - bookUrl else selected + bookUrl)
+    }
+
+    /**
+     * 提交新的选中集合。选中状态由 ViewModel 持有，因此切换分组、进入详情再返回、
+     * 配置变更都不会丢；只有 [ClearBookSelection] 或书籍被删除才会变化。
+     */
+    private fun applySelection(bookUrls: Set<String>) {
+        _uiState.update { it.copy(selectedBookUrls = bookUrls.toImmutableSet()) }
+        resolveSelectedBooks()
+    }
+
+    /**
+     * 回查选中书籍的实体。查询顺带做一次存在性校验：书可能在本页之外被删掉
+     * （书籍详情页删除、换源失败回滚等），这时它的 url 不能继续留在选中集合里。
+     * 分组不影响存在性，所以跨分组选中不会被这里清掉。
+     */
+    private fun resolveSelectedBooks() {
+        selectionResolveJob?.cancel()
+        val bookUrls = _uiState.value.selectedBookUrls
+        if (bookUrls.isEmpty()) {
+            _uiState.update { it.copy(selectedBooks = persistentListOf()) }
+            return
+        }
+        selectionResolveJob = viewModelScope.launch {
+            val books = bookRepository.getBooksByUrls(bookUrls)
+            val existingUrls = books.mapTo(hashSetOf()) { it.bookUrl }
+            _uiState.update { state ->
+                state.copy(
+                    selectedBookUrls = state.selectedBookUrls.intersect(existingUrls)
+                        .toImmutableSet(),
+                    selectedBooks = books.toImmutableList()
+                )
             }
         }
     }
@@ -333,12 +415,16 @@ class BookshelfManageScreenViewModel(
     }
 
     private fun initialize(groupId: Long) {
+        cacheLoadJob?.cancel()
+        cacheCounts.clear()
         _uiState.update { it.copy(groupId = groupId) }
         syncExportConfig(bookExportSettingsGateway.currentSettings)
         observeGroups()
         observeBooks(groupId)
         observeDownloadAndExportChanges()
         refreshGroupName(groupId)
+        // 从书籍详情返回时 Initialize 会重跑，这里顺带清掉在别处被删掉的选中项
+        resolveSelectedBooks()
     }
 
     private fun changeGroup(groupId: Long) {
@@ -356,41 +442,40 @@ class BookshelfManageScreenViewModel(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun observeBooks(groupId: Long) {
         booksJob?.cancel()
         booksJob = viewModelScope.launch {
-            bookRepository.flowBookShelfByGroup(groupId).map { books ->
-                val booksDownload = books.map { it.toLightBook() }
-                val bookSort = bookshelfManageScreenConfig.getBookSortByGroupId(groupId)
-                val isDescending = bookshelfManageScreenConfig.bookshelfSortOrder == 1
-                bookSort to when (bookSort) {
-                    1 -> if (isDescending) booksDownload.sortedByDescending { it.latestChapterTime }
-                    else booksDownload.sortedBy { it.latestChapterTime }
-
-                    2 -> if (isDescending) {
-                        booksDownload.sortedWith { o1, o2 -> o2.name.cnCompare(o1.name) }
-                    } else {
-                        booksDownload.sortedWith { o1, o2 -> o1.name.cnCompare(o2.name) }
-                    }
-
-                    3 -> if (isDescending) booksDownload.sortedByDescending { it.order }
-                    else booksDownload.sortedBy { it.order }
-
-                    4 -> if (isDescending) booksDownload.sortedByDescending {
-                        max(it.latestChapterTime, it.durChapterTime)
-                    } else booksDownload.sortedBy {
-                        max(it.latestChapterTime, it.durChapterTime)
-                    }
-
-                    else -> if (isDescending) booksDownload.sortedByDescending { it.durChapterTime }
-                    else booksDownload.sortedBy { it.durChapterTime }
+            val groupFlow = bookGroupRepository.flowAll()
+                .map { groups -> groups.find { it.groupId == groupId } }
+                .distinctUntilChanged()
+            val sortParamsFlow = combine(
+                groupFlow,
+                bookshelfRepository.flowSortSettings(),
+            ) { group, settings ->
+                Triple(group, settings.bookshelfSort, settings.bookshelfSortOrder)
+            }.distinctUntilChanged()
+            sortParamsFlow.flatMapLatest { (group, globalSort, sortOrder) ->
+                val effectiveSort = LocalBookshelfSort.resolveEffectiveSort(group?.bookSort, globalSort)
+                bookshelfRepository.flowBooksWithLocalMetrics(
+                    booksFlow = bookRepository.flowBookShelfByGroup(groupId),
+                    effectiveSort = effectiveSort,
+                ).map { (shelfItems, localMetrics) ->
+                    val sorted = bookshelfRepository.sortBooks(
+                        list = shelfItems,
+                        group = group,
+                        sort = globalSort,
+                        sortOrder = sortOrder,
+                        localMetrics = localMetrics,
+                    ).map { it.toLightBook() }
+                    Triple(effectiveSort, sortOrder, sorted)
                 }
-            }.collect { (bookSort, books) ->
+            }.collect { (bookSort, sortOrder, books) ->
                 _uiState.update {
                     it.copy(
                         books = books,
                         bookSort = bookSort,
-                        bookSortOrder = bookshelfManageScreenConfig.bookshelfSortOrder
+                        bookSortOrder = sortOrder
                     )
                 }
                 loadCacheCounts(books)
@@ -464,7 +549,7 @@ class BookshelfManageScreenViewModel(
     private fun syncExportConfig(settings: BookExportSettings) {
         _uiState.update {
             it.copy(
-                exportConfig = BookshelfManageScreenExportConfig(
+                exportConfig = BookExportOptions(
                     exportUseReplace = settings.exportUseReplace,
                     enableCustomExport = settings.enableCustomExport,
                     exportNoChapterName = settings.exportNoChapterName,
@@ -472,6 +557,7 @@ class BookshelfManageScreenViewModel(
                     exportPictureFile = settings.exportPictureFile,
                     parallelExportBook = settings.parallelExportBook,
                     exportType = settings.exportType,
+                    mangaExportFormat = settings.mangaExportFormat,
                     exportCharset = settings.exportCharset,
                     bookExportFileName = settings.bookExportFileName,
                     episodeExportFileName = settings.episodeExportFileName,
@@ -568,13 +654,8 @@ class BookshelfManageScreenViewModel(
         emitBooksChanged(changedBookUrls)
     }
 
-    private suspend fun calculateCacheCount(book: Book): Int {
-        val cacheNames = BookHelp.getChapterFiles(book)
-        if (cacheNames.isEmpty()) return 0
-        val totalCount = bookRepository.getChapterCount(book.bookUrl)
-        val cachedFileCount = cacheNames.count { it.endsWith(".nb") }
-        return min(cachedFileCount + bookRepository.getVolumeCount(book.bookUrl), totalCount)
-    }
+    private suspend fun calculateCacheCount(book: Book): Int =
+        cacheRepository.chapterCacheInventory(book).cachedChapters().count()
 
     private fun Int?.orZero(): Int = this ?: 0
 
@@ -641,6 +722,11 @@ class BookshelfManageScreenViewModel(
         }.onSuccess { deletedBookUrls ->
             _uiState.update { it.copy(deleteBookOriginal = deleteOriginal) }
             deletedBookUrls.forEach { cacheCounts.remove(it) }
+            // 书已经不在书架里了，选中集合不能再留着它的 url（跨分组选中时它可能根本不在当前列表）
+            val remaining = _uiState.value.selectedBookUrls - deletedBookUrls
+            if (remaining.size != _uiState.value.selectedBookUrls.size) {
+                applySelection(remaining)
+            }
             _effects.tryEmit(BookshelfManageScreenEffect.ShowMessage("删除成功"))
         }.onError {
             _effects.tryEmit(BookshelfManageScreenEffect.ShowMessage("删除失败\n${it.localizedMessage}"))
@@ -742,7 +828,7 @@ class BookshelfManageScreenViewModel(
             return
         }
         execute {
-            val concurrency = OtherConfig.threadCount.coerceAtLeast(1)
+            val concurrency = downloadCacheSettingsGateway.currentSettings.threadCount.coerceAtLeast(1)
             _uiState.update {
                 it.copy(
                     isChangingSource = true,

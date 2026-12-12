@@ -1,15 +1,13 @@
 name: Build Web
 
 on:
-  push:
-    branches:
-      - master
-    paths:
-      - '**/modules/web/**'
   pull_request:
     paths:
       - '**/modules/web/**'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 
 jobs:
@@ -46,18 +44,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
 
-      - name: Build and move files
+      - name: Build
         working-directory: modules/web
         run: |
-          pnpm i
+          pnpm install --frozen-lockfile
           pnpm build
-          version="v$(date -d "8 hour" -u +3.%y.%m%d%H)"
-          echo "APP_VER=$version" >> $GITHUB_ENV
-
-      - name: push changes
-        if: ${{ github.event_name != 'pull_request' }}
-        uses: stefanzweifel/git-auto-commit-action@v6.0.1
-        with:
-          commit_message: Bump web ${{ env.APP_VER}}
-          file_pattern: app/src/main/assets/web/vue/
-

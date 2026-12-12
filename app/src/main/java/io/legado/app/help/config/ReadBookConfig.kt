@@ -10,12 +10,13 @@ import io.legado.app.constant.ReadTipType
 import io.legado.app.data.entities.HighlightRule
 import io.legado.app.data.repository.ReadStyleConfigStore
 import io.legado.app.domain.gateway.ReadSettingsGateway
+import io.legado.app.domain.model.settings.ReadSettings
 import io.legado.app.model.ReadSessionState
-import io.legado.app.ui.config.readConfig.ReadConfig
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.hexString
 import splitties.init.appCtx
+import java.util.UUID
 
 /**
  * 阅读界面配置
@@ -25,7 +26,14 @@ import splitties.init.appCtx
 object ReadBookConfig {
     private lateinit var configStore: ReadStyleConfigStore
     private lateinit var readSettingsGateway: ReadSettingsGateway
-    private val readSettings get() = readSettingsGateway.currentSettings
+
+    /** 初始化前（单测或极早调用）回退默认值，不抛 lateinit 异常。 */
+    private val readSettings: ReadSettings
+        get() = if (::readSettingsGateway.isInitialized) {
+            readSettingsGateway.currentSettings
+        } else {
+            ReadSettings()
+        }
 
     internal fun initialize(
         configStore: ReadStyleConfigStore,
@@ -53,12 +61,31 @@ object ReadBookConfig {
         }
 
     val textColor: Int get() = durConfig.curTextColor()
+    val textColorDay: Int
+        get() = try {
+            durConfig.getTextColor().toColorInt()
+        } catch (_: Exception) {
+            0xFF3E3D3B.toInt()
+        }
     val textColorNight: Int
         get() = try {
             durConfig.getTextColorNight().toColorInt()
         } catch (_: Exception) {
             0xFFADADAD.toInt()
         }
+
+    /**
+     * 预览用的阅读背景色：背景是纯色就给 ARGB，是图片就给 0（预览回落到主题表面）。
+     *
+     * 取的是与正文同一份 白天/夜间/墨水屏 背景（[ReadStyleResolver.currentBackground]），
+     * 所以规则弹层里看到的底色就是那一刻正文的底色。
+     */
+    fun previewBackgroundColor(isNightTheme: Boolean): Int {
+        val background = ReadStyleResolver.currentBackground(durConfig, isNightTheme)
+        if (background.type != 0) return 0
+        return runCatching { background.value.toColorInt() }.getOrDefault(0)
+    }
+
     val textAccentColor: Int get() = durConfig.curTextAccentColor()
     val textShadowColor: Int get() = durConfig.curTextShadowColor()
     val menuColor: Int get() = readMenuAccentColor
@@ -76,6 +103,8 @@ object ReadBookConfig {
     val useZhLayout get() = readSettings.useZhLayout
     val readMenuIconShowText get() = readSettings.readMenuIconShowText
     val showMenuIcon get() = readSettings.showMenuIcon
+    val readingAnchorEnabled get() = readSettings.readingAnchorEnabled
+    val readAloudDetachReminderEnabled get() = readSettings.readAloudDetachReminderEnabled
     val titleBarCompact get() = readSettings.titleBarCompact
     val readMenuFloatingBottomBar get() = readSettings.readMenuFloatingBottomBar
     val readMenuTopBarLiquidGlassButtons get() = readSettings.readMenuTopBarLiquidGlassButtons
@@ -152,7 +181,7 @@ object ReadBookConfig {
     val resolvedMenuBgColor: Int
         get() {
             val isNight = ReadStyleResolver.isNightTheme()
-            return when (ReadConfig.readBarStyle) {
+            return when (readSettings.readBarStyle) {
                 1 -> { // 跟随阅读背景
                     val background = ReadStyleResolver.currentBackground(durConfig)
                     if (background.type == 0) {
@@ -194,7 +223,7 @@ object ReadBookConfig {
     val config get() = if (shareLayout) shareConfig else durConfig
 
     val bgAlpha: Int
-        get() = config.bgAlpha
+        get() = config.bgAlpha.takeIf { it in 0..100 } ?: 100
 
     val pageAnim: Int
         get() = config.curPageAnim()
@@ -229,29 +258,33 @@ object ReadBookConfig {
     val textItalic: Boolean
         get() = config.textItalic
 
+    /** 系统字族（0=默认 / 1=衬线 / 2=等宽）；正文排版与气泡兜底字体共用这一口径。 */
+    val systemTypefaces: Int
+        get() = readSettings.systemTypefaces
+
     val textShadow: Boolean
         get() = config.textShadow
 
     val shadowRadius: Float
-        get() = config.shadowRadius
+        get() = config.shadowRadius.takeIf { it.isFinite() && it >= 0f } ?: 16f
 
     val shadowDx: Float
-        get() = config.shadowDx
+        get() = config.shadowDx.takeIf { it.isFinite() } ?: 1f
 
     val shadowDy: Float
-        get() = config.shadowDy
+        get() = config.shadowDy.takeIf { it.isFinite() } ?: 1f
 
     val textSize: Int
-        get() = config.textSize
+        get() = config.textSize.takeIf { it > 0 } ?: 20
 
     val letterSpacing: Float
-        get() = config.letterSpacing
+        get() = config.letterSpacing.takeIf { it.isFinite() } ?: 0.1f
 
     val lineSpacingExtra: Int
-        get() = config.lineSpacingExtra
+        get() = config.lineSpacingExtra.takeIf { it > 0 } ?: 12
 
     val titleLineSpacingExtra: Int
-        get() = config.titleLineSpacingExtra
+        get() = config.titleLineSpacingExtra.takeIf { it > 0 } ?: 12
 
     val titleLineSpacingSub: Int
         get() = config.titleLineSpacingSub
@@ -263,16 +296,24 @@ object ReadBookConfig {
      * 标题位置 0:居左 1:居中 2:隐藏
      */
     val titleMode: Int
-        get() = config.titleMode
+        get() = config.titleMode.takeIf { it in 0..2 } ?: 0
     val titleSize: Int
         get() = config.titleSize
+
+    /** 是否相对正文。未显式设置（null）时按旧值自动识别，见 [Config.isTitleSizeRelative]。 */
+    val resolvedTitleSizeRelative: Boolean
+        get() = config.isTitleSizeRelative()
+
+    /** 实际渲染用的标题字号（sp）。相对模式 = 正文字号 + 偏移。 */
+    val resolvedTitleSize: Int
+        get() = config.resolvedTitleSizeSp()
 
     val titleSegType: Int
         get() = config.titleSegType
 
     val titleSegScaling: Float
-        //旧版本可能存入负值，负值非法，回落到默认比例
-        get() = config.titleSegScaling.let { if (it < 0f) 1f else it.coerceAtMost(2f) }
+        //旧版本可能存入负值或异常浮点，非有限或负值回落到默认比例，过大有限值保留上限截断
+        get() = config.titleSegScaling.let { if (!it.isFinite() || it < 0f) 1f else it.coerceAtMost(2f) }
 
     val titleSegDistance: Int
         get() = config.titleSegDistance
@@ -307,7 +348,7 @@ object ReadBookConfig {
         get() = config.underline
 
     val underlineHeight: Int
-        get() = config.underlineHeight
+        get() = config.underlineHeight.takeIf { it >= 0 } ?: 1
 
     val underlinePadding: Int
         get() = config.underlinePadding
@@ -319,10 +360,10 @@ object ReadBookConfig {
         get() = config.dottedLine
 
     val dottedBase: Float
-        get() = config.dottedBase
+        get() = config.dottedBase.takeIf { it.isFinite() && it >= 0f } ?: 6f
 
     val dottedRatio: Float
-        get() = config.dottedRatio
+        get() = config.dottedRatio.takeIf { it.isFinite() && it >= 0f } ?: 6f
 
     val paddingBottom: Int
         get() = config.paddingBottom
@@ -417,10 +458,10 @@ object ReadBookConfig {
         get() = config.customTipFooterRight
 
     val headerMode: Int
-        get() = config.headerMode
+        get() = config.headerMode.takeIf { it in 0..2 } ?: 0
 
     val footerMode: Int
-        get() = config.footerMode
+        get() = config.footerMode.takeIf { it in 0..1 } ?: 0
 
     val tipHeaderColor: Int
         get() = config.tipHeaderColor
@@ -467,6 +508,7 @@ object ReadBookConfig {
             paragraphSpacing = shareConfig.paragraphSpacing,
             titleMode = shareConfig.titleMode,
             titleSize = shareConfig.titleSize,
+            titleSizeRelative = shareConfig.titleSizeRelative,
             titleTopSpacing = shareConfig.titleTopSpacing,
             titleBottomSpacing = shareConfig.titleBottomSpacing,
             titleColor = shareConfig.titleColor,
@@ -549,6 +591,9 @@ object ReadBookConfig {
         private val textAccentColorEInk: String = "#000000",
         private val pageAnim: Int = 0,//翻页动画
         private val pageAnimEInk: Int = 4,
+        // 翻页动画速度挡位 0:极速(240ms) 1:快速(300ms) 2:适中(360ms,默认) 3:优雅(540ms)。
+        // 只改翻页动画的折算基准时长，不参与排版。
+        private val pageAnimSpeed: Int = 2,
         val textFont: String = "",//字体
         val titleFont: String = "",//标题字体
         val headerFont: String = "",//页眉字体
@@ -569,7 +614,8 @@ object ReadBookConfig {
         val lineSpacingExtra: Int = 12,//行间距
         val paragraphSpacing: Int = 2,//段距
         val titleMode: Int = 0,//标题位置 0:居左 1:居中 2:隐藏
-        val titleSize: Int = 20,
+        val titleSize: Int = 4,//标题字号：相对模式为相对正文的偏移，绝对模式为绝对 sp
+        val titleSizeRelative: Boolean? = null,//是否相对正文：null 表示按旧值自动识别
         val titleTopSpacing: Int = 0,
         val titleBottomSpacing: Int = 0,
         val titleColor: Int = 0,
@@ -638,8 +684,128 @@ object ReadBookConfig {
         val menuBottomHorizontalMargin: Int = 0,
         @Transient
         val menuBottomBottomMargin: Int = 0,
-        val highlightRules: ArrayList<HighlightRule> = arrayListOf()
+        val highlightRules: ArrayList<HighlightRule> = arrayListOf(),
+        /** 进程内列表身份；不写入主题包，旧配置无需迁移，字段编辑时由 copy 保留。 */
+        @Transient
+        val id: String = UUID.randomUUID().toString(),
     ) {
+
+        /**
+         * 标题字号是否相对正文（标题 = 正文字号 + 偏移）。
+         *
+         * 早期版本用「值是否小于 8」区分相对偏移与绝对字号，后来统一改成了绝对值。为兼容历史
+         * 配置，[titleSizeRelative] 未显式设置（null）时沿用旧约定：`< 8` 视为相对偏移，
+         * `>= 8` 视为绝对字号；用户在标题设置里切换后会写入显式值。
+         */
+        fun isTitleSizeRelative(): Boolean = titleSizeRelative ?: (titleSize < 8)
+
+        /**
+         * 实际渲染用的标题字号（sp）。相对模式 = 正文字号 + 偏移（与旧 View 版
+         * `textSize + titleSize` 完全一致），绝对模式直接用自身。
+         */
+        fun resolvedTitleSizeSp(): Int {
+            val safeTextSize = textSize.takeIf { it > 0 } ?: 20
+            return (if (isTitleSizeRelative()) safeTextSize + titleSize else titleSize).coerceAtLeast(1)
+        }
+
+        /**
+         * 幂等规范化：修复缺字段、显式 null、空白颜色串、越界枚举以及会导致重叠或异常的非法数值。
+         */
+        internal fun normalized(): Config {
+            val defaults = Config()
+            val safeBgType = bgType.takeIf { it in 0..2 } ?: defaults.bgType
+            val safeBgTypeNight = bgTypeNight.takeIf { it in 0..2 } ?: defaults.bgTypeNight
+            val safeBgTypeEInk = bgTypeEInk.takeIf { it in 0..2 } ?: defaults.bgTypeEInk
+            val safeId = nonNullString(id, "").ifBlank { UUID.randomUUID().toString() }
+            return copy(
+                name = nonNullString(name, defaults.name),
+                bgStr = if (safeBgType == 0) {
+                    nonBlankString(bgStr, defaults.bgStr)
+                } else {
+                    nonNullString(bgStr, defaults.bgStr)
+                },
+                bgStrNight = if (safeBgTypeNight == 0) {
+                    nonBlankString(bgStrNight, defaults.bgStrNight)
+                } else {
+                    nonNullString(bgStrNight, defaults.bgStrNight)
+                },
+                menuBgColor = nonBlankString(menuBgColor, defaults.menuBgColor),
+                menuAcColor = nonBlankString(menuAcColor, defaults.menuAcColor),
+                menuBgColorNight = nonBlankString(menuBgColorNight, defaults.menuBgColorNight),
+                menuAcColorNight = nonBlankString(menuAcColorNight, defaults.menuAcColorNight),
+                bgStrEInk = if (safeBgTypeEInk == 0) {
+                    nonBlankString(bgStrEInk, defaults.bgStrEInk)
+                } else {
+                    nonNullString(bgStrEInk, defaults.bgStrEInk)
+                },
+                bgAlpha = bgAlpha.takeIf { it in 0..100 } ?: defaults.bgAlpha,
+                bgType = safeBgType,
+                bgTypeNight = safeBgTypeNight,
+                bgTypeEInk = safeBgTypeEInk,
+                textColor = nonBlankString(textColor, defaults.textColor),
+                textColorNight = nonBlankString(textColorNight, defaults.textColorNight),
+                textColorEInk = nonBlankString(textColorEInk, defaults.textColorEInk),
+                textAccentColor = nonBlankString(textAccentColor, defaults.textAccentColor),
+                textAccentColorNight = nonBlankString(textAccentColorNight, defaults.textAccentColorNight),
+                textAccentColorEInk = nonBlankString(textAccentColorEInk, defaults.textAccentColorEInk),
+                pageAnimSpeed = pageAnimSpeed.takeIf { it in 0..3 } ?: defaults.pageAnimSpeed,
+                textFont = nonNullString(textFont, defaults.textFont),
+                titleFont = nonNullString(titleFont, defaults.titleFont),
+                headerFont = nonNullString(headerFont, defaults.headerFont),
+                footerFont = nonNullString(footerFont, defaults.footerFont),
+                headerFontSize = headerFontSize.takeIf { it > 0 } ?: defaults.headerFontSize,
+                footerFontSize = footerFontSize.takeIf { it > 0 } ?: defaults.footerFontSize,
+                textSize = textSize.takeIf { it > 0 } ?: defaults.textSize,
+                shadowRadius = shadowRadius.takeIf { it.isFinite() && it >= 0f } ?: defaults.shadowRadius,
+                shadowDx = shadowDx.takeIf { it.isFinite() } ?: defaults.shadowDx,
+                shadowDy = shadowDy.takeIf { it.isFinite() } ?: defaults.shadowDy,
+                shadowColor = nonBlankString(shadowColor, defaults.shadowColor),
+                shadowColorN = nonBlankString(shadowColorN, defaults.shadowColorN),
+                letterSpacing = letterSpacing.takeIf { it.isFinite() } ?: defaults.letterSpacing,
+                lineSpacingExtra = lineSpacingExtra.takeIf { it > 0 } ?: defaults.lineSpacingExtra,
+                titleMode = titleMode.takeIf { it in 0..2 } ?: defaults.titleMode,
+                titleLineSpacingExtra = titleLineSpacingExtra.takeIf { it > 0 } ?: defaults.titleLineSpacingExtra,
+                titleSegScaling = if (!titleSegScaling.isFinite() || titleSegScaling < 0f) {
+                    defaults.titleSegScaling
+                } else {
+                    titleSegScaling.coerceAtMost(2f)
+                },
+                titleSegFlag = nonNullString(titleSegFlag, defaults.titleSegFlag),
+                paragraphIndent = nonNullString(paragraphIndent, defaults.paragraphIndent),
+                underlineHeight = underlineHeight.takeIf { it >= 0 } ?: defaults.underlineHeight,
+                underlineColor = nonBlankString(underlineColor, defaults.underlineColor),
+                underlineColorNight = nonBlankString(underlineColorNight, defaults.underlineColorNight),
+                dottedBase = dottedBase.takeIf { it.isFinite() && it >= 0f } ?: defaults.dottedBase,
+                dottedRatio = dottedRatio.takeIf { it.isFinite() && it >= 0f } ?: defaults.dottedRatio,
+                customTipHeaderLeft = nonNullString(customTipHeaderLeft, defaults.customTipHeaderLeft),
+                customTipHeaderMiddle = nonNullString(customTipHeaderMiddle, defaults.customTipHeaderMiddle),
+                customTipHeaderRight = nonNullString(customTipHeaderRight, defaults.customTipHeaderRight),
+                customTipFooterLeft = nonNullString(customTipFooterLeft, defaults.customTipFooterLeft),
+                customTipFooterMiddle = nonNullString(customTipFooterMiddle, defaults.customTipFooterMiddle),
+                customTipFooterRight = nonNullString(customTipFooterRight, defaults.customTipFooterRight),
+                headerMode = headerMode.takeIf { it in 0..2 } ?: defaults.headerMode,
+                footerMode = footerMode.takeIf { it in 0..1 } ?: defaults.footerMode,
+                highlightRules = nonNullHighlightRules(highlightRules),
+                id = safeId,
+            )
+        }
+
+        private fun nonNullString(value: Any?, fallback: String): String =
+            (value as? String) ?: fallback
+
+        private fun nonBlankString(value: Any?, fallback: String): String =
+            (value as? String)?.takeIf { it.isNotBlank() } ?: fallback
+
+        private fun nonNullHighlightRules(value: Any?): ArrayList<HighlightRule> {
+            val list = value as? List<*> ?: return arrayListOf()
+            val result = ArrayList<HighlightRule>(list.size)
+            for (item in list) {
+                if (item is HighlightRule) {
+                    result.add(item)
+                }
+            }
+            return result
+        }
 
         @Transient
         private var textColorIntEInk = -1
@@ -715,6 +881,7 @@ object ReadBookConfig {
             "textAccentColorIntEInk" to textAccentColorIntEInk,
             "pageAnim" to pageAnim,
             "pageAnimEInk" to pageAnimEInk,
+            "pageAnimSpeed" to pageAnimSpeed,
             "textFont" to textFont,
             "titleFont" to titleFont,
             "headerFont" to headerFont,
@@ -729,6 +896,7 @@ object ReadBookConfig {
             "paragraphSpacing" to paragraphSpacing,
             "titleMode" to titleMode,
             "titleSize" to titleSize,
+            "titleSizeRelative" to isTitleSizeRelative(),
             "titleTopSpacing" to titleTopSpacing,
             "titleBottomSpacing" to titleBottomSpacing,
             "titleColor" to titleColor,
@@ -889,19 +1057,13 @@ object ReadBookConfig {
             )
         }
 
-        fun withCurPageAnim(@PageAnim.Anim anim: Int): Config = currentModeValue(
-            eInk = { copy(pageAnimEInk = anim) },
-            night = { copy(pageAnim = anim) },
-            day = { copy(pageAnim = anim) }
-        )
+        fun withCurPageAnim(@PageAnim.Anim anim: Int): Config =
+            if (ReadStyleResolver.isEInkMode) copy(pageAnimEInk = anim) else copy(pageAnim = anim)
 
-        fun curPageAnim(): Int {
-            return currentModeValue(
-                eInk = { pageAnimEInk },
-                night = { pageAnim },
-                day = { pageAnim }
-            )
-        }
+        fun curPageAnim(): Int = if (ReadStyleResolver.isEInkMode) pageAnimEInk else pageAnim
+
+        /** 翻页速度挡位不随日夜/墨水屏分叉，直接写单一字段。 */
+        fun withPageAnimSpeed(speed: Int): Config = copy(pageAnimSpeed = speed)
 
         // Public getters for mode-specific values (for ReadBookStyleConfig)
         fun getDarkStatusIcon(): Boolean = darkStatusIcon
@@ -912,9 +1074,35 @@ object ReadBookConfig {
         fun getTextColorEInk(): String = textColorEInk
         fun getPageAnim(): Int = pageAnim
         fun getPageAnimEInk(): Int = pageAnimEInk
+        fun getPageAnimSpeed(): Int = pageAnimSpeed.takeIf { it in 0..3 } ?: 2
 
         fun withCurBg(bgType: Int, bg: String): Config =
             ReadStyleResolver.withCurrentBackground(this, bgType, bg)
+
+        /**
+         * 复刻排版做"新样式"：把**背景整组**清回默认（背景图/背景色/背景透明度/状态栏明暗
+         * ⇒ 纯色、默认底色），名字清空留给用户起；其余（字体、字号、间距、标题、页眉页脚、
+         * 配色、翻页动画…）原样保留。
+         *
+         * 默认值直接取自 [Config] 的构造默认值（不写死字符串），构造默认值将来变了也不会漂移。
+         * 注意：`darkStatusIcon*` 跟着背景明暗走，所以必须和背景一起回默认。
+         */
+        fun asNewStyle(): Config {
+            val defaults = Config()
+            return copy(
+                name = "",
+                bgType = defaults.bgType,
+                bgStr = defaults.bgStr,
+                bgTypeNight = defaults.bgTypeNight,
+                bgStrNight = defaults.bgStrNight,
+                bgTypeEInk = defaults.bgTypeEInk,
+                bgStrEInk = defaults.bgStrEInk,
+                bgAlpha = defaults.bgAlpha,
+                darkStatusIcon = defaults.darkStatusIcon,
+                darkStatusIconNight = defaults.darkStatusIconNight,
+                darkStatusIconEInk = defaults.darkStatusIconEInk,
+            )
+        }
 
         fun curBgStr(): String {
             return ReadStyleResolver.currentBackground(this).value

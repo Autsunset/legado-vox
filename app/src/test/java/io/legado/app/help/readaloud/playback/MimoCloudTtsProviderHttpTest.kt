@@ -27,7 +27,7 @@ class MimoCloudTtsProviderHttpTest {
 
     @Test
     fun `sends VoxEngine-compatible request and decodes returned wav`() = withMimoServer { engine, wav, captured ->
-        val result = MimoCloudTtsProvider(OkHttpClient()).synthesize(
+        val result = MimoCloudTtsProvider(httpClientProvider = { OkHttpClient() }).synthesize(
             engine = engine,
             request = CloudTtsSynthesisRequest(
                 text = "他说：【你好。】",
@@ -69,7 +69,7 @@ class MimoCloudTtsProviderHttpTest {
             }
             val synthesizer = CloudTtsAudioSynthesizer(
                 gateway,
-                CloudTtsProviderRegistry(listOf(MimoCloudTtsProvider(OkHttpClient()))),
+                CloudTtsProviderRegistry(listOf(MimoCloudTtsProvider(httpClientProvider = { OkHttpClient() }))),
             )
             val voice = ReadAloudVoice(
                 id = "cantonese",

@@ -4,20 +4,26 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.book.isImage
 import io.legado.app.exception.ConcurrentException
+import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.ChapterCacheTheme
 import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.model.cache.CACHE_DOWNLOAD_RETRY_LIMIT
+import io.legado.app.model.cache.CacheChapterProgress
+import io.legado.app.model.cache.CacheChapterProgressPhase
+import io.legado.app.model.cache.CacheDownloadActivity
 import io.legado.app.model.cache.CacheDownloadCandidate
 import io.legado.app.model.cache.CacheDownloadQueue
 import io.legado.app.model.cache.CacheDownloadRepository
 import io.legado.app.model.cache.CacheDownloadRequest
 import io.legado.app.model.cache.CacheDownloadSource
-import io.legado.app.model.cache.CacheChapterProgress
-import io.legado.app.model.cache.CacheChapterProgressPhase
 import io.legado.app.model.cache.CacheDownloadStateStore
+import io.legado.app.model.cache.CacheRecoveryWork
 import io.legado.app.model.cache.ChapterSelection
+import io.legado.app.model.cache.cacheRetryBackoffMs
+import io.legado.app.model.webBook.ChapterContentResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -41,7 +47,7 @@ class CacheBookModel(
     interface Host {
         val stateStore: CacheDownloadStateStore
         val cacheBookMap: ConcurrentHashMap<String, CacheBookModel>
-        fun incrementSuccessCount(): Int
+        fun incrementSuccessCount(bookUrl: String, chapterIndex: Int): Int
         fun onTaskQueuesChanged(bookUrl: String)
         fun onTaskRemoved(bookUrl: String, clearState: Boolean = false)
         fun onExplicitBookQueued(bookUrl: String)
@@ -98,6 +104,15 @@ class CacheBookModel(
 
     @Synchronized
     fun queueCounts(): Pair<Int, Int> = queue.waitingCount() to onDownloadSet.size
+
+    @Synchronized
+    internal fun recoveryActivity(globallyPaused: Boolean): CacheDownloadActivity? = when {
+        chapterTasks.values.any { !it.isCompleted } -> CacheDownloadActivity.Running
+        else -> CacheRecoveryWork.activity(book.bookUrl)
+            ?: if (!globallyPaused && !isPaused && (queue.waitingCount() > 0 || isLoading)) {
+                CacheDownloadActivity.Waiting
+            } else null
+    }
 
     @Synchronized
     fun isWaiting(index: Int): Boolean = queue.isWaiting(index)
@@ -186,7 +201,7 @@ class CacheBookModel(
      */
     @Synchronized
     fun hasLaunchableChapters(): Boolean {
-        return !isPaused && (queue.waitingCount() > 0 || isLoading)
+        return !isPaused && (queue.hasLaunchableChapter(onDownloadSet) || isLoading)
     }
 
     @Synchronized
@@ -297,11 +312,12 @@ class CacheBookModel(
         synchronized(this) {
             isStopped = false
             val selected = selectionIndices(request.selection)
-            // 整书暂停时再入队：只解冻本次请求的章节，其余等待章转为单章暂停
-            if (isPaused) {
+            // An explicit request resumes only its selected chapters. Reader preloads must not
+            // override a user's pause for this book or the global download queue.
+            if (isPaused && request.source != CacheDownloadSource.ReadPreload) {
                 releaseBookPauseKeepingOnly(selected)
+                isPaused = false
             }
-            isPaused = false
             when (val selection = request.selection) {
                 is ChapterSelection.Range -> {
                     canceledDownloadSet.removeAll { it in selection.start..selection.end }
@@ -342,7 +358,7 @@ class CacheBookModel(
         synchronized(this) {
             onDownloadSet.remove(chapter.index)
             chapterTasks.remove(chapter.index)
-            host.incrementSuccessCount()
+            host.incrementSuccessCount(book.bookUrl, chapter.index)
             retryCountMap.remove(chapter.index)
             host.stateStore.markSuccess(book.bookUrl, chapter.index)
         }
@@ -366,7 +382,7 @@ class CacheBookModel(
     private fun onPostError(chapter: BookChapter, error: Throwable) {
         synchronized(this) {
             val retryCount = retryCountMap[chapter.index] ?: 0
-            if (retryCount < 3 && !isStopped) {
+            if (retryCount < CACHE_DOWNLOAD_RETRY_LIMIT && !isStopped) {
                 queue.enqueue(ChapterSelection.Single(chapter.index))
             } else {
                 AppLog.put("下载${book.name}-${chapter.title}失败\n${error.localizedMessage}", error)
@@ -375,11 +391,23 @@ class CacheBookModel(
         }
     }
 
+    /** 本次失败后还会重试则返回重试序号（1 起），否则返回 0（不必再等退避）。 */
+    @Synchronized
+    private fun retryAttemptAfterFailure(index: Int): Int {
+        val attempt = retryCountMap[index] ?: 0
+        return if (attempt in 1 until CACHE_DOWNLOAD_RETRY_LIMIT && !isStopped) attempt else 0
+    }
+
     private fun onError(chapter: BookChapter, error: Throwable) {
         onPreError(chapter, error)
         onPostError(chapter, error)
         notifyDownloadSetChanged()
         notifyErrorChanged()
+    }
+
+    private fun recordReaderDownloadFailure(chapter: BookChapter, error: Throwable) {
+        onError(chapter, error)
+        ReadBook.downloadFailChapters[chapter.index] = (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
     }
 
     private fun onCancel(index: Int, requeue: Boolean = true) {
@@ -497,62 +525,82 @@ class CacheBookModel(
      * 从待下载列表内取第一条下载
      */
     fun download(scope: CoroutineScope, context: CoroutineContext) {
-        val candidate = nextDownloadCandidate() ?: return
-        val chapterIndex = candidate.chapterIndex
-        val chapter = repository.getChapter(book.bookUrl, chapterIndex) ?: run {
-            onSkipped(chapterIndex)
-            return
-        }
-        if (chapter.isVolume) {
-            host.emitChapterCached(chapter)
-            onSkipped(chapterIndex)
-            return
-        }
-        if (repository.hasImageContent(book, chapter)) {
-            onSkipped(chapterIndex)
-            return
-        }
+        var dispatchBookUrl: String? = null
+        try {
+            val candidate = nextDownloadCandidate { url ->
+                CacheRecoveryWork.begin(url, CacheDownloadActivity.Running)
+                dispatchBookUrl = url
+            } ?: return
+            val chapterIndex = candidate.chapterIndex
+            val chapter = repository.getChapter(book.bookUrl, chapterIndex) ?: run {
+                onSkipped(chapterIndex)
+                return
+            }
+            if (chapter.isVolume) {
+                host.emitChapterCached(chapter)
+                onSkipped(chapterIndex)
+                return
+            }
+            val fingerprint = ChapterCacheTheme.current(bookSource)?.fingerprint
+            val hasContent = repository.hasContent(book, chapter, fingerprint)
+            if (hasContent && repository.hasImageContent(
+                    book,
+                    chapter,
+                    queue.isExplicitDownload(chapter.index),
+                    fingerprint,
+                )
+            ) {
+                onSkipped(chapterIndex)
+                return
+            }
 
-        if (repository.hasContent(book, chapter)) {
-            reportImageDownloadProgress(chapter, completed = 0)
-            val task = repository.saveCachedImagesTask(
+            if (hasContent) {
+                reportImageDownloadProgress(chapter, completed = 0)
+                val task = repository.saveCachedImagesTask(
+                    scope = scope,
+                    context = context,
+                    bookSource = bookSource,
+                    book = book,
+                    chapter = chapter,
+                    explicitDownload = queue.isExplicitDownload(chapter.index),
+                    themeFingerprint = fingerprint,
+                    start = CoroutineStart.LAZY,
+                    onProgress = { completed, total ->
+                        reportImageDownloadProgress(chapter, completed, total)
+                    },
+                )
+                if (!attachTaskIfActive(task, chapter, chapterIndex, scope, context)) {
+                    task.cancel()
+                    return
+                }
+                task.start()
+                return
+            }
+
+            reportContentDownloadProgress(chapterIndex)
+            val task = repository.downloadContentTask(
                 scope = scope,
-                context = context,
                 bookSource = bookSource,
                 book = book,
                 chapter = chapter,
+                context = context,
                 start = CoroutineStart.LAZY,
-                onProgress = { completed, total ->
-                    reportImageDownloadProgress(chapter, completed, total)
-                },
-            )
-            if (!attachTaskIfActive(task, chapter, chapterIndex, scope, context)) {
+                executeContext = context,
+                // 队列已负责整次下载的退避与重试，每次调度只抓取一次。
+                maxThemeAttempts = 1,
+            ).timeout(DOWNLOAD_TIMEOUT_MS)
+            if (!attachTaskIfActive(task, chapter, chapterIndex, scope, context, chainImagesAfterContent = true)) {
                 task.cancel()
                 return
             }
             task.start()
-            return
+        } finally {
+            dispatchBookUrl?.let { CacheRecoveryWork.end(it, CacheDownloadActivity.Running) }
         }
-
-        reportContentDownloadProgress(chapterIndex)
-        val task = repository.cacheContentTask(
-            scope = scope,
-            bookSource = bookSource,
-            book = book,
-            chapter = chapter,
-            context = context,
-            start = CoroutineStart.LAZY,
-            executeContext = context,
-        ).timeout(DOWNLOAD_TIMEOUT_MS)
-        if (!attachTaskIfActive(task, chapter, chapterIndex, scope, context, chainImagesAfterContent = true)) {
-            task.cancel()
-            return
-        }
-        task.start()
     }
 
     @Synchronized
-    private fun nextDownloadCandidate(): CacheDownloadCandidate? {
+    private fun nextDownloadCandidate(onDispatched: (String) -> Unit): CacheDownloadCandidate? {
         if (isPaused) return null
         val candidate = queue.next(book.bookUrl, onDownloadSet)
         if (candidate == null) {
@@ -569,6 +617,7 @@ class CacheBookModel(
             return null
         }
         onDownloadSet.add(chapterIndex)
+        onDispatched(candidate.bookUrl)
         host.stateStore.clearFailure(book.bookUrl, chapterIndex)
         notifyDownloadSetChanged()
         return candidate
@@ -587,8 +636,8 @@ class CacheBookModel(
     }
 
     @Synchronized
-    private fun <T> attachTaskIfActive(
-        task: Coroutine<T>,
+    private fun attachTaskIfActive(
+        task: Coroutine<ChapterContentResult>,
         chapter: BookChapter,
         chapterIndex: Int,
         scope: CoroutineScope,
@@ -609,29 +658,47 @@ class CacheBookModel(
         return true
     }
 
-    private fun <T> attachCallbacks(
-        task: Coroutine<T>,
+    private fun attachCallbacks(
+        task: Coroutine<ChapterContentResult>,
         chapter: BookChapter,
         chapterIndex: Int,
         scope: CoroutineScope,
         context: CoroutineContext,
         chainImagesAfterContent: Boolean = false,
-        content: String? = null,
     ) {
-        task.onSuccess(IO) {
-            if (chainImagesAfterContent && !repository.hasImageContent(book, chapter)) {
-                startImageCacheTask(scope, context, chapter, chapterIndex, it as String)
-                return@onSuccess
+        task.onSuccess(IO) { result ->
+            synchronized(this@CacheBookModel) {
+                // 与 addRequest 共用锁：用途复核和完成提交之间不能插入新的显式请求。
+                val explicitDownload = queue.isExplicitDownload(chapterIndex)
+                val themeFingerprint = result.themeFingerprint
+                if (themeFingerprint != ChapterCacheTheme.current(bookSource)?.fingerprint) {
+                    emitPendingReadContent(chapter, result)
+                    throw NoStackTraceException("阅读配色已变化，请重新加载章节")
+                }
+                result.cacheWriteError?.let { error ->
+                    emitPendingReadContent(chapter, result)
+                    throw error
+                }
+                if ((chainImagesAfterContent || explicitDownload) &&
+                    !repository.hasImageContent(book, chapter, explicitDownload, themeFingerprint)) {
+                    startImageCacheTask(scope, context, chapter, chapterIndex, themeFingerprint)
+                    return@onSuccess
+                }
+                onSuccess(chapter)
+                emitPendingReadContent(chapter, result)
             }
-            completeChapterCache(chapter, content ?: (it as? String))
         }.onError(IO) {
-            onPreError(chapter, it)
-            try {
-                delay(1000)
-            } finally {
-                onPostError(chapter, it)
+            CacheRecoveryWork.observe(chapter.bookUrl, CacheDownloadActivity.Retrying) {
+                onPreError(chapter, it)
+                // 按失败次数退避；用满次数的最后一次不再空等，避免整书在队首挂住。
+                val attempt = retryAttemptAfterFailure(chapter.index)
+                try {
+                    if (attempt > 0) delay(cacheRetryBackoffMs(attempt))
+                } finally {
+                    onPostError(chapter, it)
+                }
+                emitPendingReadError(chapter, it)
             }
-            emitPendingReadError(chapter, it)
         }.onCancel(IO) {
             // 失败重试由 onError 入队；主动暂停由 pause/pauseDownload 入队或标记 canceled
             onCancel(chapterIndex, requeue = false)
@@ -645,18 +712,13 @@ class CacheBookModel(
         }
     }
 
-    private fun completeChapterCache(chapter: BookChapter, content: String?) {
-        onSuccess(chapter)
-        content?.let { emitPendingReadContent(chapter, it) }
-    }
-
     @Synchronized
     private fun startImageCacheTask(
         scope: CoroutineScope,
         context: CoroutineContext,
         chapter: BookChapter,
         chapterIndex: Int,
-        content: String,
+        themeFingerprint: String?,
     ) {
         if (isStopped || isPaused || !onDownloadSet.contains(chapterIndex)) {
             if (!isStopped && isPaused && onDownloadSet.remove(chapterIndex)) {
@@ -676,12 +738,14 @@ class CacheBookModel(
             bookSource = bookSource,
             book = book,
             chapter = chapter,
+            explicitDownload = queue.isExplicitDownload(chapter.index),
+            themeFingerprint = themeFingerprint,
             start = CoroutineStart.LAZY,
             onProgress = { completed, total ->
                 reportImageDownloadProgress(chapter, completed, total)
             },
         )
-        attachCallbacks(imageTask, chapter, chapterIndex, scope, context, content = content)
+        attachCallbacks(imageTask, chapter, chapterIndex, scope, context)
         chapterTasks[chapterIndex] = imageTask
         tasks.add(imageTask)
         imageTask.start()
@@ -716,150 +780,161 @@ class CacheBookModel(
     }
 
     private fun imageCountInChapter(chapter: BookChapter): Int {
-        val content = BookHelp.getContent(book, chapter) ?: return 0
+        val fingerprint = ChapterCacheTheme.current(bookSource)?.fingerprint
+        val content = BookHelp.getContent(book, chapter, fingerprint) ?: return 0
         return BookHelp.countImagesInContent(chapter, content)
     }
 
-    private suspend fun ensureChapterImagesCached(chapter: BookChapter) {
-        if (repository.hasImageContent(book, chapter)) return
+    private suspend fun ensureChapterImagesCached(chapter: BookChapter, themeFingerprint: String?) {
+        if (repository.hasImageContent(book, chapter, queue.isExplicitDownload(chapter.index), themeFingerprint)) return
         reportImageDownloadProgress(chapter, completed = 0)
         repository.saveCachedImagesAwait(
             bookSource = bookSource,
             book = book,
             chapter = chapter,
+            explicitDownload = queue.isExplicitDownload(chapter.index),
+            themeFingerprint = themeFingerprint,
             onProgress = { completed, total ->
                 reportImageDownloadProgress(chapter, completed, total)
             },
         )
     }
 
-    suspend fun downloadAwait(chapter: BookChapter): String {
-        synchronized(this) {
-            onDownloadSet.add(chapter.index)
-            queue.removeChapter(chapter.index)
-            notifyDownloadSetChanged()
-        }
-        try {
-            val content = repository.downloadContentAwait(bookSource, book, chapter)
-            ensureChapterImagesCached(chapter)
-            onSuccess(chapter)
-            ReadBook.downloadedChapters.add(chapter.index)
-            ReadBook.downloadFailChapters.remove(chapter.index)
-            return content
-        } catch (e: Exception) {
-            if (e is CancellationException) {
-                onCancel(chapter.index, requeue = false)
-                return "download canceled"
+    internal suspend fun downloadAwait(chapter: BookChapter): Result<ChapterContentResult> =
+        CacheRecoveryWork.observe(chapter.bookUrl, CacheDownloadActivity.Running) {
+            synchronized(this) {
+                onDownloadSet.add(chapter.index)
+                queue.removeChapter(chapter.index)
+                notifyDownloadSetChanged()
             }
-            onError(chapter, e)
-            ReadBook.downloadFailChapters[chapter.index] =
-                (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
-            return "获取正文失败\n${e.localizedMessage}"
-        } finally {
-            host.onTaskQueuesChanged(book.bookUrl)
+            try {
+                val content = repository.downloadContentAwait(bookSource, book, chapter)
+                content.cacheWriteError?.let { error ->
+                    recordReaderDownloadFailure(chapter, error)
+                    return@observe Result.success(content)
+                }
+                ensureChapterImagesCached(chapter, content.themeFingerprint)
+                onSuccess(chapter)
+                ReadBook.downloadedChapters.add(chapter.index)
+                ReadBook.downloadFailChapters.remove(chapter.index)
+                return@observe Result.success(content)
+            } catch (e: Exception) {
+                if (e is CancellationException) {
+                    onCancel(chapter.index, requeue = false)
+                    throw e
+                }
+                recordReaderDownloadFailure(chapter, e)
+                return@observe Result.failure(e)
+            } finally {
+                host.onTaskQueuesChanged(book.bookUrl)
+            }
         }
-    }
 
     fun download(
         scope: CoroutineScope,
         chapter: BookChapter,
         semaphore: Semaphore?,
+        themeGeneration: Long,
         resetPageOffset: Boolean = false,
         preserveReadAloudPosition: Boolean = false,
-    ): Boolean {
-        if (!markChapterDownloadStarted(chapter.index)) {
-            // Chapter is already in onDownloadSet. Check if the task is actually alive.
-            val hasLiveTask = synchronized(this) {
-                chapterTasks.containsKey(chapter.index)
-            }
-            if (!hasLiveTask) {
-                // Stale entry: onDownloadSet has the index but no live task.
-                // Clean up and retry.
-                synchronized(this) {
-                    onDownloadSet.remove(chapter.index)
+    ): Boolean =
+        CacheRecoveryWork.observe(chapter.bookUrl, CacheDownloadActivity.Running) {
+            if (!markChapterDownloadStarted(chapter.index)) {
+                // Chapter is already in onDownloadSet. Check if the task is actually alive.
+                val hasLiveTask = synchronized(this) {
+                    chapterTasks.containsKey(chapter.index)
                 }
-                notifyDownloadSetChanged()
-                if (!markChapterDownloadStarted(chapter.index)) {
+                if (!hasLiveTask) {
+                    // Stale entry: onDownloadSet has the index but no live task.
+                    // Clean up and retry.
+                    synchronized(this) {
+                        onDownloadSet.remove(chapter.index)
+                    }
+                    notifyDownloadSetChanged()
+                    if (!markChapterDownloadStarted(chapter.index)) {
+                        markPendingReadRequest(
+                            chapter.index,
+                            themeGeneration,
+                            resetPageOffset,
+                            preserveReadAloudPosition,
+                        )
+                        return@observe false
+                    }
+                } else {
                     markPendingReadRequest(
                         chapter.index,
+                        themeGeneration,
                         resetPageOffset,
                         preserveReadAloudPosition,
                     )
-                    return false
+                    return@observe true
                 }
-            } else {
-                markPendingReadRequest(
-                    chapter.index,
+            }
+            val task = repository.downloadContentTask(
+                scope = scope,
+                bookSource = bookSource,
+                book = book,
+                chapter = chapter,
+                start = CoroutineStart.LAZY,
+                context = IO,
+                executeContext = IO,
+                semaphore = semaphore
+            ).timeout(DOWNLOAD_TIMEOUT_MS)
+            task.onSuccess { content ->
+                // 正文先交给阅读器；缓存成功态等图片完成后再标记
+                downloadFinish(
+                    chapter,
+                    content.content,
                     resetPageOffset,
-                    preserveReadAloudPosition,
+                    themeFingerprint = content.themeFingerprint,
+                    themeGeneration = themeGeneration,
+                    preserveReadAloudPosition = preserveReadAloudPosition,
                 )
-                return true
+                try {
+                    content.cacheWriteError?.let { throw it }
+                    ensureChapterImagesCached(chapter, content.themeFingerprint)
+                    onSuccess(chapter)
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    recordReaderDownloadFailure(chapter, e)
+                    // 不覆盖已展示的正文
+                }
+                emitPendingReadContent(chapter, content)
+            }.onError {
+                recordReaderDownloadFailure(chapter, it)
+                downloadFinish(
+                    chapter,
+                    "获取正文失败\n${it.localizedMessage}",
+                    resetPageOffset,
+                    themeGeneration = themeGeneration,
+                    preserveReadAloudPosition = preserveReadAloudPosition,
+                )
+                emitPendingReadError(chapter, it)
+            }.onCancel {
+                onCancel(chapter.index, requeue = false)
+                downloadFinish(
+                    chapter,
+                    "download canceled",
+                    resetPageOffset,
+                    themeGeneration = themeGeneration,
+                    canceled = true,
+                    preserveReadAloudPosition = preserveReadAloudPosition,
+                )
+            }.onFinally {
+                if (chapterTasks[chapter.index] === task) {
+                    chapterTasks.remove(chapter.index)
+                }
+                host.onTaskQueuesChanged(book.bookUrl)
             }
-        }
-        val task = repository.downloadContentTask(
-            scope = scope,
-            bookSource = bookSource,
-            book = book,
-            chapter = chapter,
-            start = CoroutineStart.LAZY,
-            context = IO,
-            executeContext = IO,
-            semaphore = semaphore
-        ).timeout(DOWNLOAD_TIMEOUT_MS)
-        task.onSuccess { content ->
-            // 正文先交给阅读器；缓存成功态等图片完成后再标记
-            downloadFinish(
-                chapter,
-                content,
-                resetPageOffset,
-                preserveReadAloudPosition = preserveReadAloudPosition,
-            )
-            emitPendingReadContent(chapter, content)
-            try {
-                ensureChapterImagesCached(chapter)
-                onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onError(chapter, e)
-                ReadBook.downloadFailChapters[chapter.index] =
-                    (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
-                // 不覆盖已展示的正文
+            task.start()
+            synchronized(this) {
+                chapterTasks[chapter.index] = task
             }
-        }.onError {
-            onError(chapter, it)
-            ReadBook.downloadFailChapters[chapter.index] =
-                (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
-            downloadFinish(
-                chapter,
-                "获取正文失败\n${it.localizedMessage}",
-                resetPageOffset,
-                preserveReadAloudPosition = preserveReadAloudPosition,
-            )
-            emitPendingReadError(chapter, it)
-        }.onCancel {
-            onCancel(chapter.index, requeue = false)
-            downloadFinish(
-                chapter,
-                "download canceled",
-                resetPageOffset,
-                canceled = true,
-                preserveReadAloudPosition = preserveReadAloudPosition,
-            )
-        }.onFinally {
-            if (chapterTasks[chapter.index] === task) {
-                chapterTasks.remove(chapter.index)
-            }
-            host.onTaskQueuesChanged(book.bookUrl)
+            true
         }
-        task.start()
-        synchronized(this) {
-            chapterTasks[chapter.index] = task
-        }
-        return true
-    }
 
     @Synchronized
     private fun markChapterDownloadStarted(index: Int): Boolean {
@@ -873,11 +948,13 @@ class CacheBookModel(
     @Synchronized
     private fun markPendingReadRequest(
         index: Int,
+        themeGeneration: Long,
         resetPageOffset: Boolean,
         preserveReadAloudPosition: Boolean,
     ) {
         pendingReadRequestMap[index] = mergePendingReadRequest(
             previous = pendingReadRequestMap[index],
+            themeGeneration = themeGeneration,
             resetPageOffset = resetPageOffset,
             preserveReadAloudPosition = preserveReadAloudPosition,
         )
@@ -888,12 +965,14 @@ class CacheBookModel(
         return pendingReadRequestMap.remove(index)
     }
 
-    private fun emitPendingReadContent(chapter: BookChapter, content: String) {
+    private fun emitPendingReadContent(chapter: BookChapter, result: ChapterContentResult) {
         val request = consumePendingReadRequest(chapter.index) ?: return
         downloadFinish(
             chapter,
-            content,
+            result.content,
             request.resetPageOffset,
+            themeFingerprint = result.themeFingerprint,
+            themeGeneration = request.themeGeneration,
             preserveReadAloudPosition = request.preserveReadAloudPosition,
         )
     }
@@ -904,6 +983,7 @@ class CacheBookModel(
             chapter,
             "获取正文失败\n${error.localizedMessage}",
             request.resetPageOffset,
+            themeGeneration = request.themeGeneration,
             preserveReadAloudPosition = request.preserveReadAloudPosition,
         )
     }
@@ -914,6 +994,8 @@ class CacheBookModel(
             chapter,
             "download canceled",
             request.resetPageOffset,
+            canceled = true,
+            themeGeneration = request.themeGeneration,
             preserveReadAloudPosition = request.preserveReadAloudPosition,
         )
     }
@@ -922,6 +1004,8 @@ class CacheBookModel(
         chapter: BookChapter,
         content: String,
         resetPageOffset: Boolean = false,
+        themeGeneration: Long,
+        themeFingerprint: String? = null,
         canceled: Boolean = false,
         preserveReadAloudPosition: Boolean = false,
     ) {
@@ -932,6 +1016,8 @@ class CacheBookModel(
                 content = content,
                 resetPageOffset = resetPageOffset,
                 canceled = canceled,
+                themeLoadGeneration = themeGeneration,
+                themeFingerprint = themeFingerprint,
                 preserveReadAloudPosition = preserveReadAloudPosition,
             )
         }
@@ -939,16 +1025,22 @@ class CacheBookModel(
 }
 
 internal data class PendingReadRequest(
+    val themeGeneration: Long = 0,
     val resetPageOffset: Boolean,
     val preserveReadAloudPosition: Boolean,
 )
 
 internal fun mergePendingReadRequest(
     previous: PendingReadRequest?,
+    themeGeneration: Long = 0,
     resetPageOffset: Boolean,
     preserveReadAloudPosition: Boolean,
-): PendingReadRequest = PendingReadRequest(
-    resetPageOffset = previous?.resetPageOffset == true || resetPageOffset,
-    preserveReadAloudPosition =
-        (previous?.preserveReadAloudPosition ?: true) && preserveReadAloudPosition,
-)
+): PendingReadRequest {
+    if (previous != null && previous.themeGeneration > themeGeneration) return previous
+    val sameGeneration = previous?.takeIf { it.themeGeneration == themeGeneration }
+    return PendingReadRequest(
+        themeGeneration = themeGeneration,
+        resetPageOffset = sameGeneration?.resetPageOffset == true || resetPageOffset,
+        preserveReadAloudPosition = sameGeneration?.preserveReadAloudPosition != false && preserveReadAloudPosition,
+    )
+}

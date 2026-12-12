@@ -3,6 +3,9 @@ package io.legado.app.ui.main.bookshelf
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,13 +31,16 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -49,11 +55,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.constant.BookType
 import io.legado.app.domain.model.settings.BookshelfSettings
 import io.legado.app.ui.config.themeConfig.TagColorPair
+import io.legado.app.ui.theme.BookshelfCoverInnerInset
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.card.NormalCard
@@ -61,6 +69,10 @@ import io.legado.app.ui.widget.components.card.TextCard
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.image.cover.BookshelfCover
 import io.legado.app.ui.widget.components.image.cover.CoilBookCover
+import io.legado.app.ui.widget.components.privacy.PrivateLockedCover
+import io.legado.app.ui.widget.components.privacy.PrivateLockedCoverBlurRadius
+import io.legado.app.ui.widget.components.privacy.PrivateLockedCoverOverlay
+import io.legado.app.ui.widget.components.privacy.RuntimeBlurSupported
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.toTimeAgo
@@ -72,6 +84,11 @@ fun BookshelfGridItem(
     cover: @Composable (Modifier) -> Unit,
     title: String,
     gridStyle: Int,
+    /**
+     * 沉浸网格：封面贴边排布，去掉卡片内边距与圆角，并忽略固定封面宽度（铺满列宽）。
+     * 间距由外层 LazyGrid 的 1dp arrangement 提供，卡片自己不再留边。
+     */
+    immersive: Boolean = false,
     modifier: Modifier = Modifier,
     isSelected: Boolean = false,
     titleSmallFont: Boolean = false,
@@ -79,14 +96,18 @@ fun BookshelfGridItem(
     titleMaxLines: Int = 2,
     coverShadow: Boolean = false,
     accessibilityLabel: String? = null,
-    coverWidth: Int = 84,
+    /** null = 铺满列宽（封面尺寸随列数变化）；非 null = 固定宽度，列宽不足时被压缩。 */
+    coverWidth: Int? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?
 ) {
+    val containerShape = if (immersive) RectangleShape else RoundedCornerShape(4.dp)
+    // 沉浸模式下间距只有 1dp：此时再按固定宽度居中会重新撑出边距，所以一律铺满列宽
+    val effectiveCoverWidth = coverWidth.takeUnless { immersive }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(containerShape)
             .then(if (isSelected) Modifier.background(LegadoTheme.colorScheme.secondaryContainer) else Modifier)
             .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
             .bookshelfItemSemantics(accessibilityLabel ?: title, isSelected)
@@ -95,9 +116,16 @@ fun BookshelfGridItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .align(Alignment.Center)
-                .width(coverWidth.dp)
+                .then(
+                    if (effectiveCoverWidth != null) Modifier.width(effectiveCoverWidth.dp)
+                    else Modifier.fillMaxWidth()
+                )
         ) {
-            BookshelfItemCover(coverShadow = coverShadow, cover = cover) {
+            BookshelfItemCover(
+                coverShadow = coverShadow,
+                cover = cover,
+                immersive = immersive,
+            ) {
                 if (gridStyle == 1) {
                     AppText(
                         text = title,
@@ -138,6 +166,15 @@ fun BookshelfGridItem(
         }
     }
 }
+
+/**
+ * 网格封面宽度：固定封面时取设置值，否则返回 null（铺满列宽，随列数缩放）。
+ *
+ * 书籍网格与分组网格共用这一份口径：列数由封面宽度推出时，单元格宽度必然不小于
+ * 封面宽度 + 左右内边距，铺满不会把分组缩略图压成一格。
+ */
+private val BookshelfSettings.gridCoverWidthOrNull: Int?
+    get() = bookshelfGridCoverWidth.takeIf { bookshelfGridFixedCoverWidth }
 
 @Composable
 fun BookshelfListItem(
@@ -255,15 +292,18 @@ fun BookshelfListItem(
 private fun BookshelfItemCover(
     coverShadow: Boolean,
     cover: @Composable (Modifier) -> Unit,
+    /** 沉浸网格：不留内边距、不做圆角，封面之间的唯一间隙交给外层 1dp 间距。 */
+    immersive: Boolean = false,
     overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
 ) {
+    val shape = if (immersive) RectangleShape else RoundedCornerShape(4.dp)
     Box(
         modifier = Modifier
-            .padding(4.dp)
+            .padding(if (immersive) 0.dp else BookshelfCoverInnerInset)
             .fillMaxWidth()
             .aspectRatio(5f / 7f)
-            .then(if (coverShadow) Modifier.shadow(4.dp, RoundedCornerShape(4.dp)) else Modifier)
-            .clip(RoundedCornerShape(4.dp))
+            .then(if (coverShadow) Modifier.shadow(4.dp, shape) else Modifier)
+            .clip(shape)
     ) {
         cover(Modifier.fillMaxSize())
         overlay()
@@ -277,24 +317,64 @@ private fun Modifier.bookshelfItemSemantics(label: String, isSelected: Boolean):
         if (isSelected) selected = true
     }
 
+/**
+ * 简介排版缓存：跨 LazyList 回收存活。
+ *
+ * LazyGrid/LazyList 滚出可视范围的条目会离开组合，其 remember 被丢弃，滚回来又重建，
+ * 于是每本含长简介的书会被反复 Jsoup 解析——400+ 本书上下滚动时足够把主线程打爆。
+ * 这里用“行数设置 + 原始简介”做 key，全局只解析一次；上限限制避免无限增长。
+ * 网格模式不展示简介、不参与解析，只有列表模式确实要显示时才解析。
+ */
+private object formattedIntroCache {
+    private const val MAX_ENTRIES = 500
+
+    // accessOrder=true 的 LinkedHashMap 天然 LRU；synchronized 内查写保证同 key 只解析一次。
+    private val cache = object : LinkedHashMap<String, String?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, String?>): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun getOrFormat(intro: String?, maxLines: Int): String? {
+        // 空简介直接返回 null，不进缓存，也不触发解析。
+        if (intro.isNullOrBlank()) return null
+        val key = "$maxLines|$intro"
+        return synchronized(cache) {
+            if (cache.containsKey(key)) {
+                cache[key]
+            } else {
+                val formatted = if (maxLines == 0) {
+                    HtmlFormatter.formatIntroText(intro)
+                } else {
+                    HtmlFormatter.formatSummaryText(intro)
+                }.takeIf { it.isNotBlank() }
+                cache[key] = formatted
+                formatted
+            }
+        }
+    }
+}
+
 @Composable
 fun BookGroupCover(
     settings: BookshelfSettings,
     books: List<BookUiItem>,
     coverPath: String? = null,
     leftBottomText: String? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 沉浸网格下传 0dp：分组封面与书籍封面一起变直角。 */
+    cornerRadius: Dp = 4.dp,
 ) {
     Box(
         modifier = modifier
             .aspectRatio(5f / 7f)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(cornerRadius))
     ) {
         if (!coverPath.isNullOrBlank()) {
             CoilBookCover(
                 name = null,
                 author = null,
                 path = coverPath,
+                radius = cornerRadius,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -324,6 +404,8 @@ fun BookGroupCover(
                                     name = it.name,
                                     author = it.author,
                                     path = it.getDisplayCover(),
+                                    bookUrl = it.bookUrl,
+                                    preferCache = true,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -339,6 +421,8 @@ fun BookGroupCover(
                                     name = it.name,
                                     author = it.author,
                                     path = it.getDisplayCover(),
+                                    bookUrl = it.bookUrl,
+                                    preferCache = true,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -356,6 +440,8 @@ fun BookGroupCover(
                                     name = it.name,
                                     author = it.author,
                                     path = it.getDisplayCover(),
+                                    bookUrl = it.bookUrl,
+                                    preferCache = true,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -371,6 +457,8 @@ fun BookGroupCover(
                                     name = it.name,
                                     author = it.author,
                                     path = it.getDisplayCover(),
+                                    bookUrl = it.bookUrl,
+                                    preferCache = true,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -401,6 +489,7 @@ fun BookGroupItemGrid(
     previewBooks: List<BookUiItem>,
     countText: String? = null,
     gridStyle: Int = 0,
+    immersive: Boolean = false,
     titleSmallFont: Boolean = false,
     titleCenter: Boolean = true,
     titleMaxLines: Int = 2,
@@ -411,13 +500,15 @@ fun BookGroupItemGrid(
 ) {
     BookshelfGridItem(
         gridStyle = gridStyle,
+        immersive = immersive,
         cover = {
             BookGroupCover(
                 settings = settings,
                 books = previewBooks,
                 coverPath = group.cover,
                 leftBottomText = countText,
-                modifier = it
+                modifier = it,
+                cornerRadius = if (immersive) 0.dp else 4.dp,
             )
         },
         title = group.groupName,
@@ -427,7 +518,7 @@ fun BookGroupItemGrid(
         titleCenter = titleCenter,
         titleMaxLines = titleMaxLines,
         coverShadow = coverShadow,
-        coverWidth = settings.bookshelfGridCoverWidth,
+        coverWidth = settings.gridCoverWidthOrNull,
         onClick = onClick,
         onLongClick = onLongClick
     )
@@ -594,6 +685,8 @@ fun BookGroupItemHorizontalCovers(
                                 name = book.name,
                                 author = book.author,
                                 path = book.getDisplayCover(),
+                                bookUrl = book.bookUrl,
+                                preferCache = true,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -623,6 +716,8 @@ fun BookItem(
     modifier: Modifier = Modifier,
     isSelected: Boolean = false,
     gridStyle: Int = 0,
+    /** 沉浸网格：紧凑/仅封面样式下贴边排布，间距 1dp、无圆角。 */
+    immersive: Boolean = false,
     isCompact: Boolean = false,
     isUpdating: Boolean = false,
     titleSmallFont: Boolean = false,
@@ -631,29 +726,76 @@ fun BookItem(
     coverShadow: Boolean = false,
     isSearchMode: Boolean = false,
     searchKey: String = "",
+    /** 选择模式：系列卡被拆成单本，封面左下角补一个系列归属标签 */
+    isEditMode: Boolean = false,
+    /** 私密书籍且尚未解锁：只渲染模糊封面与占位内容，不渲染任何真实文字 */
+    locked: Boolean = false,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedCoverKey: String? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?
 ) {
-    val book = bookUi.book
-    val intro = remember(book.intro, settings.bookshelfIntroMaxLines) {
-        val formatted = if (settings.bookshelfIntroMaxLines == 0) {
-            HtmlFormatter.formatIntroText(book.intro)
-        } else {
-            HtmlFormatter.formatSummaryText(book.intro)
-        }
-        formatted.takeIf { it.isNotBlank() }
+    val lockedHiddenLabel = stringResource(R.string.private_hidden_label)
+    // 锁定 ⇄ 解锁：封面走模糊深度、其余文字直接隐藏。
+    // 之所以不整体模糊卡片，是因为整体 blur 会把封面的圆角与阴影一起糊掉。
+    // 低版本运行时模糊不可用，这条动画自然退化成瞬间切换（此时脱敏走 Coil 静态模糊）。
+    val coverBlur by animateDpAsState(
+        targetValue = if (locked && RuntimeBlurSupported) PrivateLockedCoverBlurRadius else 0.dp,
+        animationSpec = tween(320),
+        label = "private-cover-blur",
+    )
+    val lockOverlayAlpha by animateFloatAsState(
+        targetValue = if (locked) 1f else 0f,
+        animationSpec = tween(260),
+        label = "private-lock-overlay",
+    )
+    // 低版本 Modifier.blur 是 no-op，脱敏只能靠 Coil 变换出的模糊封面兜底；
+    // 这条路径没有模糊动画，但同样不糊整卡，圆角完好。
+    if (locked && !RuntimeBlurSupported) {
+        PrivateLockedBookItem(
+            settings = settings,
+            bookUi = bookUi,
+            layoutMode = layoutMode,
+            modifier = modifier,
+            isSelected = isSelected,
+            gridStyle = gridStyle,
+            immersive = immersive,
+            isCompact = isCompact,
+            titleSmallFont = titleSmallFont,
+            titleCenter = titleCenter,
+            titleMaxLines = titleMaxLines,
+            coverShadow = coverShadow,
+            // 脱敏封面也要带上与正常封面相同的共享元素参数，
+            // 否则源端没有 sharedBounds，进详情页的封面转场动画就无从接起
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+            sharedCoverKey = sharedCoverKey,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+        return
     }
+    val book = bookUi.book
     val showListDetails = layoutMode == 0 && !isCompact && settings.showBookIntro
-    val showIntro = showListDetails && settings.bookshelfShowIntro && intro != null
+    val showIntroText = showListDetails && settings.bookshelfShowIntro
+    // 简介排版包含 Jsoup 解析 + 多轮正则，是主线程重活；LazyList 回收后 remember 会丢失，
+    // 来回滚动就会反复重解析。这里只在列表模式真要显示时才算，并用跨回收的 LRU 缓存兜住。
+    val intro = remember(showIntroText, book.intro, settings.bookshelfIntroMaxLines) {
+        if (showIntroText) {
+            formattedIntroCache.getOrFormat(book.intro, settings.bookshelfIntroMaxLines)
+        } else {
+            null
+        }
+    }
+    val showIntro = showIntroText && intro != null
     val showIntroBelowContent = showIntro && settings.bookshelfListIntroBelowContent
     val unreadCount = book.getUnreadChapterNum()
     val unreadText = if (settings.showUnread && unreadCount > 0) unreadCount.toString() else null
     val showUpdateBadge = settings.showUnread && settings.showUnreadNew && book.isNew
     val bookTypeLabel = if (settings.showTip) {
         when {
+            book.isVideo -> stringResource(R.string.video)
             book.isAudio -> stringResource(R.string.audio)
             book.isImage -> stringResource(R.string.manga)
             (book.type and BookType.webFile) > 0 -> stringResource(R.string.web_file)
@@ -672,26 +814,58 @@ fun BookItem(
     } else {
         null
     }
+    // 系列归属标签只在选择模式补：普通态由系列卡本身表达归属，
+    // 单本左下角仍留给来源/类型，避免和原有信息抢位置
+    val seriesLabel = if (isEditMode) {
+        book.seriesId?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
 
     val cover: @Composable (Modifier) -> Unit = { coverModifier ->
-        BookshelfCover(
-            name = book.name,
-            author = book.author,
-            path = book.getDisplayCover(),
-            isUpdating = isUpdating,
-            modifier = coverModifier,
-            coverModifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(5f / 7f),
-            sourceOrigin = book.origin,
-            badgeText = if (layoutMode != 0) unreadText else null,
-            showBadgeDot = showUpdateBadge,
-            leftBottomText = matchedSourceLabel ?: bookTypeLabel,
-            showLoadingPlaceholder = true,
-            sharedTransitionScope = sharedTransitionScope,
-            animatedVisibilityScope = animatedVisibilityScope,
-            sharedCoverKey = sharedCoverKey,
-        )
+        Box(modifier = coverModifier) {
+            BookshelfCover(
+                name = book.name,
+                author = book.author,
+                path = book.getDisplayCover(),
+                // 圆角在封面组件内部裁切，只有把 0.dp 传进去才会真正变直角
+                radius = if (immersive) 0.dp else 4.dp,
+                // 锁定态不露更新进度指示：它同样是在透露"这本书有更新"
+                isUpdating = isUpdating && !locked,
+                modifier = Modifier.fillMaxSize(),
+                coverModifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(5f / 7f),
+                sourceOrigin = book.origin,
+                // 传本书 bookUrl：封面命中本地（含别名）缓存时
+                // 不解析书源规则、不弹登录提示、不重新下载
+                bookUrl = book.bookUrl,
+                // 锁定态不露未读角标与来源标签：它们都是真实信息
+                badgeText = if (locked) null else if (layoutMode != 0) unreadText else null,
+                showBadgeDot = !locked && showUpdateBadge,
+                leftBottomText = if (locked) {
+                    null
+                } else {
+                    matchedSourceLabel ?: seriesLabel ?: bookTypeLabel
+                },
+                showLoadingPlaceholder = true,
+                // 模糊与"已隐藏"叠加层都交给封面组件在**共享元素节点内部**渲染。
+                // 这是关键：转场时 overlay 只搬运 sharedBounds 节点自己的内容，
+                // 加在祖先上的 blur、放在外面的兄弟节点都会被落下，
+                // 表现就是"动画一开始模糊和点阵就没了"。
+                contentBlur = coverBlur,
+                // 与详情页脱敏态共用同一份"已隐藏"叠层，只是整体做淡入淡出，
+                // 避免"糊一下、锁一下"的跳变
+                overlayContent = if (lockOverlayAlpha > 0f) {
+                    { PrivateLockedCoverOverlay(modifier = Modifier.alpha(lockOverlayAlpha)) }
+                } else {
+                    null
+                },
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                sharedCoverKey = sharedCoverKey,
+            )
+        }
     }
     val accessibilityLabel = bookAccessibilityLabel(
         name = book.name,
@@ -707,16 +881,19 @@ fun BookItem(
     if (layoutMode != 0) {
         BookshelfGridItem(
             cover = cover,
-            title = book.name,
+            // 锁定态不渲染书名：占位条与"已隐藏"字样都不再需要，封面那套
+            // （模糊 + 遮罩 + 点阵 + 锁标）已经说明了状态
+            title = if (locked) "" else book.name,
             gridStyle = gridStyle,
+            immersive = immersive,
             modifier = modifier,
             isSelected = isSelected,
             titleSmallFont = titleSmallFont,
             titleCenter = titleCenter,
             titleMaxLines = titleMaxLines,
             coverShadow = coverShadow,
-            accessibilityLabel = accessibilityLabel,
-            coverWidth = settings.bookshelfGridCoverWidth,
+            accessibilityLabel = if (locked) lockedHiddenLabel else accessibilityLabel,
+            coverWidth = settings.gridCoverWidthOrNull,
             onClick = onClick,
             onLongClick = onLongClick,
         )
@@ -727,10 +904,10 @@ fun BookItem(
         settings = settings,
         isCompact = isCompact,
         cover = cover,
-        title = book.name,
+        title = if (locked) "" else book.name,
         modifier = modifier,
         isSelected = isSelected,
-        titleEnd = if (unreadText != null) {
+        titleEnd = if (locked) null else if (unreadText != null) {
             {
                 TextCard(
                     text = unreadText,
@@ -742,15 +919,29 @@ fun BookItem(
                 )
             }
         } else null,
-        subTitle = if (isCompact) {
+        subTitle = if (locked) null else if (isCompact) {
             stringResource(R.string.author_read, book.author, unreadCount)
         } else {
             book.author
         },
-        desc = book.durChapterTitle ?: "",
-        columnContent = if (showListDetails) {
+        desc = if (locked) "" else book.durChapterTitle ?: "",
+        // 锁定态什么都不铺：不显示比"假装有内容"的占位条更干净
+        columnContent = if (locked) {
+            null
+        } else if (showListDetails) {
             {
-                val kindList = bookUi.displayTags
+                val kindList = remember(
+                    book,
+                    settings.bookshelfShowCustomTags,
+                    settings.bookshelfShowSourceTags,
+                    settings.bookshelfShowWordCount,
+                ) {
+                    book.getDisplayTags(
+                        showCustomTags = settings.bookshelfShowCustomTags,
+                        showSourceTags = settings.bookshelfShowSourceTags,
+                        showWordCount = settings.bookshelfShowWordCount,
+                    )
+                }
                 if (settings.bookshelfShowTag && kindList.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -790,7 +981,7 @@ fun BookItem(
                 }
             }
         } else null,
-        bottomContent = if (showIntroBelowContent) {
+        bottomContent = if (locked) null else if (showIntroBelowContent) {
             {
                 GlassCard(
                     modifier = Modifier.padding(all = 4.dp),
@@ -805,7 +996,7 @@ fun BookItem(
                 }
             }
         } else null,
-        extra = if (showListDetails && settings.bookshelfShowLatestChapter) {
+        extra = if (locked) null else if (showListDetails && settings.bookshelfShowLatestChapter) {
             {
                 if (settings.showLastUpdateTime && !book.isLocal) {
                     AppText(
@@ -827,8 +1018,89 @@ fun BookItem(
         } else null,
         titleMaxLines = titleMaxLines,
         coverShadow = coverShadow,
-        accessibilityLabel = accessibilityLabel,
+        accessibilityLabel = if (locked) lockedHiddenLabel else accessibilityLabel,
         coverWidth = settings.bookshelfListCoverWidth,
+        onClick = onClick,
+        onLongClick = onLongClick,
+    )
+}
+
+/**
+ * 私密书籍的脱敏卡片。
+ *
+ * 刻意复用 BookshelfGridItem / BookshelfListItem 的骨架，只替换三处内容：
+ * 封面换成强模糊版、标题换成"已隐藏"、正文区域换成占位条。
+ * 未读角标、最新章节、标签、简介一律不渲染——它们都是真实信息。
+ */
+@Composable
+private fun PrivateLockedBookItem(
+    settings: BookshelfSettings,
+    bookUi: BookUiItem,
+    layoutMode: Int,
+    modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
+    gridStyle: Int = 0,
+    immersive: Boolean = false,
+    isCompact: Boolean = false,
+    titleSmallFont: Boolean = false,
+    titleCenter: Boolean = true,
+    titleMaxLines: Int = 2,
+    coverShadow: Boolean = false,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedCoverKey: String? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?
+) {
+    val book = bookUi.book
+    val hiddenLabel = stringResource(R.string.private_hidden_label)
+    val cover: @Composable (Modifier) -> Unit = { coverModifier ->
+        PrivateLockedCover(
+            name = book.name,
+            author = book.author,
+            path = book.getDisplayCover(),
+            modifier = coverModifier
+                .fillMaxWidth()
+                .aspectRatio(5f / 7f),
+            // 脱敏封面自己带 4dp 圆角与裁切，沉浸网格同样要显式传 0.dp
+            radius = if (immersive) 0.dp else 4.dp,
+            sharedCoverKey = sharedCoverKey,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+        )
+    }
+    if (layoutMode != 0) {
+        BookshelfGridItem(
+            cover = cover,
+            // 与正常态锁定卡片一致：不渲染书名文字，只留封面
+            title = "",
+            gridStyle = gridStyle,
+            immersive = immersive,
+            modifier = modifier,
+            isSelected = isSelected,
+            titleSmallFont = titleSmallFont,
+            titleCenter = titleCenter,
+            titleMaxLines = titleMaxLines,
+            coverShadow = coverShadow,
+            accessibilityLabel = hiddenLabel,
+            coverWidth = settings.gridCoverWidthOrNull,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+        return
+    }
+    BookshelfListItem(
+        settings = settings,
+        isCompact = isCompact,
+        cover = cover,
+        title = "",
+        modifier = modifier,
+        isSelected = isSelected,
+        titleMaxLines = titleMaxLines,
+        coverShadow = coverShadow,
+        accessibilityLabel = hiddenLabel,
+        coverWidth = settings.bookshelfListCoverWidth,
+        columnContent = null,
         onClick = onClick,
         onLongClick = onLongClick,
     )

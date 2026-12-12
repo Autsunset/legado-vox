@@ -6,4 +6,10 @@
     <string name="voice_casting_rules_example">例如：[{\"character\":\"张三\",\"pattern\":\"小张.*笑道\",\"afterDialogue\":false,\"enabled\":true}]</string>
     <string name="voice_casting_rules_json">规则 JSON</string>
     <string name="voice_casting_export_saved_rules">导出已保存规则</string>
+    <string name="vox_tts_context">MiMo 上下文情绪识别</string>
+    <string name="vox_tts_context_summary">在本机结合相邻段落判断情绪，只发送当前朗读文本和发音指令。</string>
+    <string name="vox_tts_buffer">朗读缓冲</string>
+    <string name="vox_tts_buffer_summary">提前准备 %1$d 页音频，每页约 600 字。</string>
+    <string name="vox_tts_chunk">单段合成上限</string>
+    <string name="vox_tts_chunk_summary">每段最多 %1$d 字，重新开始朗读后生效。</string>
 </resources>

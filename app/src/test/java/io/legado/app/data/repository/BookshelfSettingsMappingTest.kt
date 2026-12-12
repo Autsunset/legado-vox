@@ -1,15 +1,34 @@
 package io.legado.app.data.repository
 
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.entities.BookGroup
+import io.legado.app.data.local.preferences.LocalPreferencesKeys
+import io.legado.app.domain.model.settings.BookshelfHeaderStyle
 import io.legado.app.domain.model.settings.BookshelfSettings
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class BookshelfSettingsMappingTest {
 
     @Test
-    fun `Bookshelf 48 键写读映射逐字段对应`() {
-        assertEquals(48, BookshelfSettings().toPrefMap().size)
+    fun `旧分组 ID 可读取但写入使用独立键`() {
+        val legacy = mapOf(PreferKey.saveTabPosition to 987654321L).toTestPreferences()
+        val settings = legacy.toBookshelfSettings()
+
+        assertEquals(987654321L, settings.saveTabPosition)
+        assertEquals(987654321L, settings.toPrefMap()[PreferKey.bookshelfSelectedGroupId])
+        assertEquals(false, settings.toPrefMap().containsKey(PreferKey.saveTabPosition))
+        assertEquals(BookGroup.IdAll,
+            mapOf(PreferKey.saveTabPosition to 2).toTestPreferences()
+                .toBookshelfSettings().saveTabPosition
+        )
+    }
+
+    @Test
+    fun `Bookshelf 55 键写读映射逐字段对应`() {
+        assertEquals(55, BookshelfSettings().toPrefMap().size)
         bookshelfMappingSamples().forEach { expected ->
             assertEquals(expected.expectedPrefMap(), expected.toPrefMap())
             assertEquals(
@@ -17,6 +36,44 @@ class BookshelfSettingsMappingTest {
                 expected.expectedPrefMap().toTestPreferences().toBookshelfSettings(),
             )
         }
+    }
+
+    @Test
+    fun `任一旧入口开启时迁移为立体书架 新设置优先`() = runBlocking {
+        val homeSectionsKey = LocalPreferencesKeys.HOME_DASHBOARD_SECTIONS.name
+        val legacyConfigurations = listOf(
+            mapOf(PreferKey.bookshelfDimensionalShelf to true),
+            mapOf(homeSectionsKey to "recent_book, dimensional_bookshelf"),
+        )
+        for (configuration in legacyConfigurations) {
+            val legacy = configuration.toTestPreferences()
+            assertEquals(true, BookshelfHeaderStyleMigration.shouldMigrate(legacy))
+            val migrated = BookshelfHeaderStyleMigration.migrate(legacy)
+            assertEquals("dimensional", migrated.toBookshelfSettings().headerStyle.storageValue)
+            assertEquals(false, BookshelfHeaderStyleMigration.shouldMigrate(migrated))
+
+            for (style in BookshelfHeaderStyle.entries) {
+                val explicit = (configuration + (PreferKey.bookshelfHeaderStyle to style.storageValue))
+                    .toTestPreferences()
+                assertEquals(style, explicit.toBookshelfSettings().headerStyle)
+                assertEquals(false, BookshelfHeaderStyleMigration.shouldMigrate(explicit))
+            }
+        }
+    }
+
+    @Test
+    fun `首页与书架顶部展示写入各自独立的键`() {
+        val prefs = mapOf(
+            PreferKey.bookshelfHeaderStyle to BookshelfHeaderStyle.Diagonal.storageValue,
+            LocalPreferencesKeys.HOME_HEADER_STYLE.name to BookshelfHeaderStyle.Hidden.storageValue,
+        ).toTestPreferences()
+
+        assertEquals(BookshelfHeaderStyle.Diagonal, prefs.toBookshelfSettings().headerStyle)
+        assertEquals(
+            BookshelfHeaderStyle.Hidden,
+            BookshelfHeaderStyle.fromStorage(prefs[LocalPreferencesKeys.HOME_HEADER_STYLE]),
+        )
+        assertFalse(BookshelfSettings().toPrefMap().containsKey(LocalPreferencesKeys.HOME_HEADER_STYLE.name))
     }
 
     @Test
@@ -29,6 +86,38 @@ class BookshelfSettingsMappingTest {
         )
 
         assertEquals(mapOf(PreferKey.hideEmptyGroups to true), values)
+    }
+
+    @Test
+    fun `旧配置默认显示所有标签来源`() {
+        val settings = emptyMap<String, Any?>().toTestPreferences().toBookshelfSettings()
+        assertEquals(true, settings.bookshelfShowCustomTags)
+        assertEquals(true, settings.bookshelfShowSourceTags)
+        assertEquals(true, settings.bookshelfShowWordCount)
+    }
+
+    @Test
+    fun `标签来源通过原子路径一起保存且不改变总开关`() {
+        val values = captureAtomicUpdateValues(
+            current = BookshelfSettings(),
+            read = { it.toBookshelfSettings() },
+            toPrefMap = BookshelfSettings::toPrefMap,
+            transform = {
+                it.copy(
+                    bookshelfShowCustomTags = false,
+                    bookshelfShowSourceTags = false,
+                    bookshelfShowWordCount = false,
+                )
+            },
+        )
+        assertEquals(
+            mapOf(
+                PreferKey.bookshelfShowCustomTags to false,
+                PreferKey.bookshelfShowSourceTags to false,
+                PreferKey.bookshelfShowWordCount to false,
+            ),
+            values,
+        )
     }
 }
 
@@ -46,6 +135,9 @@ private fun bookshelfMappingSamples(): List<BookshelfSettings> {
         showBookIntro = false,
         bookshelfShowIntro = false,
         bookshelfShowTag = false,
+        bookshelfShowCustomTags = false,
+        bookshelfShowSourceTags = false,
+        bookshelfShowWordCount = false,
         bookshelfShowLatestChapter = false,
         bookshelfIntroMaxLines = 104,
         showWaitUpCount = false,
@@ -79,6 +171,9 @@ private fun bookshelfMappingSamples(): List<BookshelfSettings> {
         bookshelfGroupCoverCount = 123,
         bookshelfListCoverWidth = 124,
         bookshelfGridCoverWidth = 125,
+        bookshelfGridFixedColumns = false,
+        bookshelfGridFixedCoverWidth = false,
+        bookshelfGridImmersive = false,
         bookshelfSearchActionDirectToSearch = false,
         autoRefreshBook = false,
         saveTabPosition = 987654321L,
@@ -94,6 +189,9 @@ private fun bookshelfMappingSamples(): List<BookshelfSettings> {
         base.copy(showBookIntro = true),
         base.copy(bookshelfShowIntro = true),
         base.copy(bookshelfShowTag = true),
+        base.copy(bookshelfShowCustomTags = true),
+        base.copy(bookshelfShowSourceTags = true),
+        base.copy(bookshelfShowWordCount = true),
         base.copy(bookshelfShowLatestChapter = true),
         base.copy(showWaitUpCount = true),
         base.copy(showBookshelfFastScroller = true),
@@ -105,6 +203,11 @@ private fun bookshelfMappingSamples(): List<BookshelfSettings> {
         base.copy(bookshelfTitleSmallFont = true),
         base.copy(bookshelfTitleCenter = true),
         base.copy(bookshelfCoverShadow = true),
+        base.copy(headerStyle = BookshelfHeaderStyle.Dimensional),
+        base.copy(headerStyle = BookshelfHeaderStyle.Diagonal),
+        base.copy(bookshelfGridFixedColumns = true),
+        base.copy(bookshelfGridFixedCoverWidth = true),
+        base.copy(bookshelfGridImmersive = true),
         base.copy(bookshelfSearchActionDirectToSearch = true),
         base.copy(autoRefreshBook = true),
     )
@@ -123,6 +226,9 @@ private fun BookshelfSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.showBookIntro to showBookIntro,
     PreferKey.bookshelfShowIntro to bookshelfShowIntro,
     PreferKey.bookshelfShowTag to bookshelfShowTag,
+    PreferKey.bookshelfShowCustomTags to bookshelfShowCustomTags,
+    PreferKey.bookshelfShowSourceTags to bookshelfShowSourceTags,
+    PreferKey.bookshelfShowWordCount to bookshelfShowWordCount,
     PreferKey.bookshelfShowLatestChapter to bookshelfShowLatestChapter,
     PreferKey.bookshelfIntroMaxLines to bookshelfIntroMaxLines,
     PreferKey.showWaitUpCount to showWaitUpCount,
@@ -150,13 +256,17 @@ private fun BookshelfSettings.expectedPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.bookshelfTitleCenter to bookshelfTitleCenter,
     PreferKey.bookshelfTitleMaxLines to bookshelfTitleMaxLines,
     PreferKey.bookshelfCoverShadow to bookshelfCoverShadow,
+    PreferKey.bookshelfHeaderStyle to headerStyle.storageValue,
     PreferKey.bookshelfCardColor to bookshelfCardColor,
     PreferKey.bookshelfCardColorDark to bookshelfCardColorDark,
     PreferKey.bookshelfGroupListStyle to bookshelfGroupListStyle,
     PreferKey.bookshelfGroupCoverCount to bookshelfGroupCoverCount,
     PreferKey.bookshelfListCoverWidth to bookshelfListCoverWidth,
     PreferKey.bookshelfGridCoverWidth to bookshelfGridCoverWidth,
+    PreferKey.bookshelfGridFixedColumns to bookshelfGridFixedColumns,
+    PreferKey.bookshelfGridFixedCoverWidth to bookshelfGridFixedCoverWidth,
+    PreferKey.bookshelfGridImmersive to bookshelfGridImmersive,
     PreferKey.bookshelfSearchActionDirectToSearch to bookshelfSearchActionDirectToSearch,
     PreferKey.autoRefresh to autoRefreshBook,
-    PreferKey.saveTabPosition to saveTabPosition,
+    PreferKey.bookshelfSelectedGroupId to saveTabPosition,
 )

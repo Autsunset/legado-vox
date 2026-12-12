@@ -6,4 +6,10 @@
     <string name="voice_casting_rules_example">Example: [{\"character\":\"Alice\",\"pattern\":\"Alice.*said\",\"afterDialogue\":false,\"enabled\":true}]</string>
     <string name="voice_casting_rules_json">Rules JSON</string>
     <string name="voice_casting_export_saved_rules">Export saved rules</string>
+    <string name="vox_tts_context">MiMo emotion context</string>
+    <string name="vox_tts_context_summary">Use nearby paragraphs on this device to infer emotion. Only the current passage and voice directions are sent.</string>
+    <string name="vox_tts_buffer">Audio buffer</string>
+    <string name="vox_tts_buffer_summary">Prepare up to %1$d pages of audio ahead, at about 600 characters per page.</string>
+    <string name="vox_tts_chunk">Maximum passage length</string>
+    <string name="vox_tts_chunk_summary">%1$d characters per passage. Changes take effect when you restart reading aloud.</string>
 </resources>

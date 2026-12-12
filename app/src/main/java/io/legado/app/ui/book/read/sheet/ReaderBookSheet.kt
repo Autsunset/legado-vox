@@ -1,12 +1,11 @@
 package io.legado.app.ui.book.read.sheet
 
-import android.app.Activity
-import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -33,32 +32,31 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Numbers
-import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.DownloadForOffline
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,18 +70,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.collectAsState
 import io.legado.app.R
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
+import io.legado.app.ui.book.read.ReadMenuSourceDropdown
 import io.legado.app.ui.book.toc.DownloadState
-import io.legado.app.ui.book.toc.TocActivity
 import io.legado.app.ui.book.toc.TocBookmarkItemUi
 import io.legado.app.ui.book.toc.TocEffect
 import io.legado.app.ui.book.toc.TocIntent
@@ -91,23 +91,29 @@ import io.legado.app.ui.book.toc.TocItemUi
 import io.legado.app.ui.book.toc.TocMarkingItemUi
 import io.legado.app.ui.book.toc.TocUiState
 import io.legado.app.ui.book.toc.TocViewModel
-import io.legado.app.ui.book.toc.rule.preview.TxtTocRulePreviewActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.AppFloatingActionButtonMenu
+import io.legado.app.ui.widget.components.ChapterStatusIcons
 import io.legado.app.ui.widget.components.EmptyMessage
 import io.legado.app.ui.widget.components.FabMenuItem
 import io.legado.app.ui.widget.components.bookmark.BookmarkEditSheet
 import io.legado.app.ui.widget.components.card.NormalCard
 import io.legado.app.ui.widget.components.card.TextCard
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.image.cover.CoilBookCover
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
-import io.legado.app.ui.widget.components.menuItem.MenuItemIcon
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import io.legado.app.ui.widget.components.menu.AppActionMenu
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 import io.legado.app.ui.widget.components.progressIndicator.AppContainedLoadingIndicator
 import io.legado.app.ui.widget.components.tabRow.CardTabRow
 import io.legado.app.ui.widget.components.text.AppText
+import io.legado.app.utils.HtmlFormatter
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
@@ -129,7 +135,9 @@ fun ReaderBookSheetRoute(
     initialTab: ReaderBookSheetTab,
     onDismissRequest: () -> Unit,
     onChapterClick: (chapterIndex: Int, chapterPos: Int) -> Unit,
+    currentChapterIndex: Int? = null,
     onOpenFullBookInfo: () -> Unit,
+    onOpenFullToc: (initialPage: Int) -> Unit,
     /** 书签页跳转：携带完整书签供跳转前校验。 */
     onBookmarkNavigate: (Bookmark) -> Unit = { _ -> },
     /** 笔记页跳转：携带完整展示项供跳转前校验。 */
@@ -140,9 +148,21 @@ fun ReaderBookSheetRoute(
     onOpenChapterUrl: () -> Unit = {},
     onToggleReadUrlInBrowser: () -> Unit = {},
     sourceActions: ReaderBookSourceActions? = null,
+    /** 当前章是否可付费；决定书源菜单里「章节付费」是否出现，与顶栏同一判定。 */
+    chapterPayable: Boolean = false,
+    /**
+     * 「本地目录规则」：只对本地 txt 书出现，由宿主导航到规则预览页；应用结果走书页结果通道
+     * 回灌阅读页，规则保存后本面板会随 `bookRepository.flowBook` 自动刷新。
+     */
+    onEditLocalTocRule: (String?) -> Unit = {},
+    /** 宿主内存中的 Book：与顶栏更多菜单同源，不依赖 books 表查询是否命中。 */
+    book: Book? = null,
     viewModel: TocViewModel = koinViewModel(key = "reader-book-sheet-$bookUrl"),
 ) {
-    val state by viewModel.screenState.collectAsStateWithLifecycle()
+    // 组合期同步绑定，早于订阅建立：首次打开不再赌 LaunchedEffect
+    // 与订阅的先后顺序，也不再赌 flowBook 是否已从 books 表发射。
+    viewModel.bindBook(bookUrl, book)
+    val currentBook by rememberUpdatedState(book)
     val context = LocalContext.current
     var pendingExportMarkdown by remember { mutableStateOf(false) }
 
@@ -151,28 +171,9 @@ fun ReaderBookSheetRoute(
     ) { uri: Uri? ->
         uri?.let { viewModel.onIntent(TocIntent.ExportBookmarks(it, pendingExportMarkdown)) }
     }
-    val tocRegexLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onIntent(
-                TocIntent.SaveTocRegex(result.data?.getStringExtra("tocRegex").orEmpty())
-            )
-        }
-    }
-    val fullTocLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            onChapterClick(
-                result.data?.getIntExtra("index", 0) ?: 0,
-                result.data?.getIntExtra("chapterPos", 0) ?: 0,
-            )
-        }
-    }
 
     LaunchedEffect(bookUrl) {
-        viewModel.onIntent(TocIntent.LoadBook(bookUrl))
+        viewModel.onIntent(TocIntent.LoadBook(bookUrl, currentBook))
     }
     LaunchedEffect(viewModel) {
         viewModel.effects.collectLatest { effect ->
@@ -183,9 +184,13 @@ fun ReaderBookSheetRoute(
         }
     }
 
+    // 不传 TocUiState 快照：玻璃 sheet 的 content 会被注册到 root dialog host 的
+    // 另一个 composition，Compose 记忆化的 lambda 会把捕获的值固化成首帧。
+    // StateFlow 是稳定引用，订阅发生在消费侧时更新才能穿透这条边界。
     ReaderBookSheet(
         show = show,
-        state = state,
+        screenStateFlow = viewModel.screenState,
+        hostBook = book,
         initialTab = initialTab,
         onDismissRequest = {
             viewModel.onIntent(TocIntent.ClearSelection)
@@ -194,35 +199,26 @@ fun ReaderBookSheetRoute(
         },
         onIntent = viewModel::onIntent,
         onChapterClick = { index -> onChapterClick(index, 0) },
+        currentChapterIndex = currentChapterIndex,
         onBookmarkNavigate = onBookmarkNavigate,
         onMarkingNavigate = onMarkingNavigate,
         onMarkingEdit = onMarkingEdit,
         onOpenFullScreen = { tab ->
             when (tab) {
                 ReaderBookSheetTab.Information -> onOpenFullBookInfo()
-                ReaderBookSheetTab.Toc,
-                ReaderBookSheetTab.Bookmarks -> {
-                    fullTocLauncher.launch(
-                        Intent(context, TocActivity::class.java)
-                            .putExtra("bookUrl", bookUrl)
-                            .putExtra(
-                                "initialPage",
-                                if (tab == ReaderBookSheetTab.Bookmarks) 1 else 0,
-                            )
-                    )
+                ReaderBookSheetTab.Toc -> {
+                    onOpenFullToc(0)
                 }
 
-                // 笔记页无全屏落地（TocActivity 暂无对应页）
+                ReaderBookSheetTab.Bookmarks -> {
+                    onOpenFullToc(1)
+                }
+
+                // 笔记页暂无对应的全屏页。
                 ReaderBookSheetTab.Marks -> Unit
             }
         },
-        onEditLocalTocRule = { regex ->
-            tocRegexLauncher.launch(
-                Intent(context, TxtTocRulePreviewActivity::class.java)
-                    .putExtra("bookUrl", bookUrl)
-                    .putExtra("tocRegex", regex)
-            )
-        },
+        onEditLocalTocRule = onEditLocalTocRule,
         onExportBookmarks = { isMarkdown, fileName ->
             pendingExportMarkdown = isMarkdown
             exportLauncher.launch(fileName)
@@ -232,17 +228,20 @@ fun ReaderBookSheetRoute(
         onOpenChapterUrl = onOpenChapterUrl,
         onToggleReadUrlInBrowser = onToggleReadUrlInBrowser,
         sourceActions = sourceActions,
+        chapterPayable = chapterPayable,
     )
 }
 
 @Composable
 private fun ReaderBookSheet(
     show: Boolean,
-    state: TocUiState,
+    screenStateFlow: StateFlow<TocUiState>,
+    hostBook: Book?,
     initialTab: ReaderBookSheetTab,
     onDismissRequest: () -> Unit,
     onIntent: (TocIntent) -> Unit,
     onChapterClick: (Int) -> Unit,
+    currentChapterIndex: Int?,
     onBookmarkNavigate: (Bookmark) -> Unit,
     onMarkingNavigate: (TocMarkingItemUi) -> Unit,
     onMarkingEdit: (String) -> Unit,
@@ -254,6 +253,7 @@ private fun ReaderBookSheet(
     onOpenChapterUrl: () -> Unit = {},
     onToggleReadUrlInBrowser: () -> Unit = {},
     sourceActions: ReaderBookSourceActions? = null,
+    chapterPayable: Boolean = false,
 ) {
     val initialPage = initialTab.ordinal
     val pagerState = rememberPagerState(initialPage = initialPage) { ReaderBookSheetTab.entries.size }
@@ -268,10 +268,6 @@ private fun ReaderBookSheet(
     LaunchedEffect(show, initialPage) {
         if (show) pagerState.scrollToPage(initialPage)
     }
-    BackHandler(enabled = show && state.action.selectedIds.isNotEmpty()) {
-        onIntent(TocIntent.ClearSelection)
-    }
-
     AppModalBottomSheet(
         show = show,
         onDismissRequest = onDismissRequest,
@@ -280,6 +276,18 @@ private fun ReaderBookSheet(
         modifier = Modifier
             .heightIn(max = maxHeight),
     ) {
+        // 这里的 content 在 Miuix 玻璃 sheet 下由 root dialog host 的另一个 composition
+        // 执行。订阅必须发生在消费侧：上游只传稳定的 StateFlow 引用，StateFlow 的值变化
+        // 直接 invalidate 本 composition 的作用域，不依赖 content lambda 是否被重建。
+        val rawState by screenStateFlow.collectAsState()
+        val state = remember(rawState, hostBook) {
+            if (hostBook != null && rawState.book == null) {
+                rawState.copy(book = hostBook)
+            } else rawState
+        }
+        BackHandler(enabled = show && state.action.selectedIds.isNotEmpty()) {
+            onIntent(TocIntent.ClearSelection)
+        }
         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
             ReaderBookHeader(
                 book = state.book,
@@ -288,6 +296,7 @@ private fun ReaderBookSheet(
                 onOpenChapterUrl = onOpenChapterUrl,
                 onToggleReadUrlInBrowser = onToggleReadUrlInBrowser,
                 sourceActions = sourceActions,
+                chapterPayable = chapterPayable,
             )
         }
         CardTabRow(
@@ -316,6 +325,8 @@ private fun ReaderBookSheet(
         )
         HorizontalPager(
             state = pagerState,
+            // Sheet 内到边界时，平台 stretch 过冲会在松手后反向回弹。
+            overscrollEffect = null,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -334,6 +345,7 @@ private fun ReaderBookSheet(
                         state = state,
                         onIntent = onIntent,
                         onChapterClick = onChapterClick,
+                        currentChapterIndex = currentChapterIndex,
                         onEditLocalTocRule = onEditLocalTocRule,
                     )
 
@@ -389,6 +401,7 @@ internal fun ReaderBookHeader(
     onOpenChapterUrl: (() -> Unit)? = null,
     onToggleReadUrlInBrowser: (() -> Unit)? = null,
     sourceActions: ReaderBookSourceActions? = null,
+    chapterPayable: Boolean = false,
 ) {
     val current = ((book?.durChapterIndex ?: -1) + 1).coerceAtLeast(0)
     val total = book?.totalChapterNum?.coerceAtLeast(0) ?: 0
@@ -406,6 +419,9 @@ internal fun ReaderBookHeader(
             author = book?.author,
             path = book?.getDisplayCover(),
             sourceOrigin = book?.origin,
+            // 阅读抽屉也是书维度场景，本地优先不跑书源脚本
+            bookUrl = book?.bookUrl,
+            preferCache = true,
             modifier = Modifier.width(40.dp),
         )
         Column(
@@ -463,11 +479,16 @@ internal fun ReaderBookHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    ReaderBookSourceDropdown(
+                    ReadMenuSourceDropdown(
                         expanded = sourceMenuExpanded,
-                        onDismiss = { sourceMenuExpanded = false },
+                        modifier = Modifier.matchParentSize(),
+                        onDismissRequest = { sourceMenuExpanded = false },
                         bookSource = bookSource,
-                        sourceActions = sourceActions,
+                        payVisible = chapterPayable,
+                        onLogin = sourceActions.onLogin,
+                        onPay = sourceActions.onPay,
+                        onEdit = sourceActions.onEdit,
+                        onDisable = sourceActions.onDisable,
                     )
                 }
             }
@@ -475,60 +496,54 @@ internal fun ReaderBookHeader(
     }
 }
 
+@Stable
+data class ReaderBookHeaderState(
+    val bookUrl: String,
+    val sourceUrl: String,
+    val sourceName: String,
+    val title: String,
+    val author: String,
+    val coverUrl: String? = null,
+    val customCoverUrl: String? = null,
+    val chapterTitle: String,
+    val chapterIndex: Int,
+    val chapterCount: Int,
+)
+
 @Composable
-private fun ReaderBookSourceDropdown(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    bookSource: BookSource?,
-    sourceActions: ReaderBookSourceActions,
-) {
-    RoundDropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-    ) {
-        if (!bookSource?.loginUrl.isNullOrBlank()) {
-            RoundDropdownMenuItem(
-                leadingIcon = { MenuItemIcon(Icons.AutoMirrored.Filled.Login) },
-                text = stringResource(R.string.login),
-                onClick = {
-                    onDismiss()
-                    sourceActions.onLogin()
-                },
-            )
-        }
-        if (!bookSource?.getContentRule()?.payAction.isNullOrBlank()) {
-            RoundDropdownMenuItem(
-                leadingIcon = { MenuItemIcon(Icons.Default.Payment) },
-                text = stringResource(R.string.chapter_pay),
-                onClick = {
-                    onDismiss()
-                    sourceActions.onPay()
-                },
-            )
-        }
-        RoundDropdownMenuItem(
-            leadingIcon = { MenuItemIcon(Icons.Default.Edit) },
-            text = stringResource(R.string.edit_source),
-            onClick = {
-                onDismiss()
-                sourceActions.onEdit()
-            },
-        )
-        RoundDropdownMenuItem(
-            leadingIcon = { MenuItemIcon(Icons.Default.Block) },
-            text = stringResource(R.string.disable_source),
-            onClick = {
-                onDismiss()
-                sourceActions.onDisable()
-            },
-        )
-    }
+internal fun ReaderBookHeader(state: ReaderBookHeaderState) {
+    ReaderBookHeader(
+        book = Book(
+            bookUrl = state.bookUrl,
+            origin = state.sourceUrl,
+            originName = state.sourceName,
+            name = state.title,
+            author = state.author,
+            coverUrl = state.coverUrl,
+            customCoverUrl = state.customCoverUrl,
+            durChapterTitle = state.chapterTitle,
+            durChapterIndex = state.chapterIndex,
+            totalChapterNum = state.chapterCount,
+        ),
+    )
 }
 
 @Composable
 private fun ReaderBookInformation(
     book: Book?,
 ) {
+    // 简介直接以 book.intro 原样塑进 Text 会有问题：部分书源的简介带
+    // <usehtml>/<useweb>/<md> 前缀、<button>@onclick:JS</button> 与 HTML 标签，
+    // 展示出来就是一堆调用源码；formatDisplayText 还会给每行补段首缩进
+    // （两个全角空格），与详情页观感不一致。
+    // 这里改用与详情页同一套解析规则的 formatReadableText 清洗——去前缀、
+    // 丢弃 @onclick:JS 片段（只保留按钮文字，如“💬 本书讨论”）、不补缩进。
+    // 注意：LazyColumn 的 content lambda 不是 composable 作用域，remember 必须
+    // 提在本函数体开头调用。
+    val rawIntro = book?.getDisplayIntro()?.takeIf { it.isNotBlank() }
+    val formattedIntro = remember(rawIntro) {
+        rawIntro?.let { HtmlFormatter.formatReadableText(it) }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 8.dp),
@@ -544,8 +559,8 @@ private fun ReaderBookInformation(
         book?.remark?.takeIf { it.isNotBlank() }?.let { remark ->
             item { InformationRow(stringResource(R.string.book_remark), remark) }
         }
-        book?.getDisplayIntro()?.takeIf { it.isNotBlank() }?.let { intro ->
-            item { InformationRow(stringResource(R.string.book_intro), intro) }
+        if (!formattedIntro.isNullOrBlank()) {
+            item { InformationRow(stringResource(R.string.book_intro), formattedIntro) }
         }
     }
 }
@@ -603,7 +618,7 @@ private fun CompactSearchField(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
+                AppIcon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
                     tint = LegadoTheme.colorScheme.onSurfaceVariant,
@@ -654,7 +669,7 @@ private fun CompactToolIconBox(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        AppIcon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = contentColor,
@@ -668,6 +683,7 @@ private fun ReaderBookTocPage(
     state: TocUiState,
     onIntent: (TocIntent) -> Unit,
     onChapterClick: (Int) -> Unit,
+    currentChapterIndex: Int?,
     onEditLocalTocRule: (String?) -> Unit,
 ) {
     val action = state.action
@@ -677,6 +693,9 @@ private fun ReaderBookTocPage(
     var fabExpanded by rememberSaveable { mutableStateOf(false) }
     val selected = action.selectedIds.isNotEmpty()
     val selectAllText = stringResource(R.string.select_all)
+    val loadingText = stringResource(R.string.loading)
+    // 加载态只是一次反馈，不能成为内容显示不出来的闸门：章节到达后立即渲染列表。
+    val showLoading = state.isLoading && state.action.items.isEmpty()
     val invertText = stringResource(R.string.invert_selection)
     val bookmarkText = stringResource(R.string.bookmark_add)
     val downloadSelectedText = stringResource(
@@ -684,6 +703,8 @@ private fun ReaderBookTocPage(
         action.selectedIds.size,
     )
     val cancelText = stringResource(R.string.cancel)
+    val deleteAssignmentText = stringResource(R.string.cast_assignment_delete)
+    val deleteAudioText = stringResource(R.string.read_aloud_audio_download_delete)
     val fabItems = remember(
         selected,
         action.selectedIds,
@@ -691,6 +712,8 @@ private fun ReaderBookTocPage(
         invertText,
         bookmarkText,
         downloadSelectedText,
+        deleteAssignmentText,
+        deleteAudioText,
         cancelText,
     ) {
         listOf(
@@ -706,6 +729,12 @@ private fun ReaderBookTocPage(
             FabMenuItem(Icons.Default.Download, downloadSelectedText) {
                 onIntent(TocIntent.DownloadSelected)
             },
+            FabMenuItem(Icons.Default.Groups, deleteAssignmentText) {
+                onIntent(TocIntent.DeleteAssignmentsForSelected)
+            },
+            FabMenuItem(Icons.Default.DownloadForOffline, deleteAudioText) {
+                onIntent(TocIntent.DeleteAudioDownloadsForSelected)
+            },
             FabMenuItem(Icons.Default.Clear, cancelText) {
                 onIntent(TocIntent.ClearSelection)
             },
@@ -714,8 +743,15 @@ private fun ReaderBookTocPage(
     LaunchedEffect(selected) {
         fabExpanded = false
     }
-    LaunchedEffect(state.book?.totalChapterNum, state.isReverse, action.items.isNotEmpty()) {
-        val currentIndex = action.items.indexOfFirst { it.isDur }
+    LaunchedEffect(
+        state.book?.totalChapterNum,
+        state.isReverse,
+        action.items.isNotEmpty(),
+        currentChapterIndex,
+    ) {
+        val currentIndex = action.items.indexOfFirst {
+            it.id == (currentChapterIndex ?: state.book?.durChapterIndex)
+        }
         if (currentIndex >= 0) listState.scrollToItem(currentIndex)
     }
 
@@ -732,6 +768,12 @@ private fun ReaderBookTocPage(
                 onQueryChange = { onIntent(TocIntent.SetSearchQuery(it)) },
                 placeholder = stringResource(R.string.search_chapters),
                 modifier = Modifier.weight(1f),
+            )
+            CompactToolIconBox(
+                selected = action.useReplace,
+                icon = Icons.Default.FindReplace,
+                contentDescription = stringResource(R.string.use_replace_rule),
+                onClick = { onIntent(TocIntent.ToggleUseReplace) },
             )
             CompactToolIconBox(
                 selected = action.showWordCount,
@@ -752,26 +794,38 @@ private fun ReaderBookTocPage(
                     contentDescription = stringResource(R.string.more_menu),
                     onClick = { menuExpanded = !menuExpanded },
                 )
-                RoundDropdownMenu(
-                    expanded = menuExpanded,
+                // 展开态还要给工具按钮做高亮，开合留给页面；入口只渲染弹层。
+                AppActionMenu(
+                    groups = readerBookTocMenuGroups(state),
+                    onAction = { id ->
+                        readerBookTocActionFor(id, state, onIntent, onEditLocalTocRule)
+                    },
+                    modifier = Modifier.matchParentSize(),
+                    embeddedExpanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                ) {
-                    ReaderBookTocMenu(
-                        state = state,
-                        onIntent = onIntent,
-                        onDismiss = { menuExpanded = false },
-                        onEditLocalTocRule = onEditLocalTocRule,
-                    )
-                }
+                    trigger = {},
+                )
             }
         }
         Box(modifier = Modifier.weight(1f)) {
-            ReaderSheetChapterList(
-                state = state,
-                listState = listState,
-                onIntent = onIntent,
-                onChapterClick = onChapterClick,
-            )
+            if (showLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .semantics { contentDescription = loadingText },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppContainedLoadingIndicator()
+                }
+            } else {
+                ReaderSheetChapterList(
+                    state = state,
+                    listState = listState,
+                    onIntent = onIntent,
+                    onChapterClick = onChapterClick,
+                    currentChapterIndex = currentChapterIndex,
+                )
+            }
             AppFloatingActionButtonMenu(
                 expanded = fabExpanded,
                 onExpandedChange = { fabExpanded = it },
@@ -793,6 +847,7 @@ private fun ReaderSheetChapterList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onIntent: (TocIntent) -> Unit,
     onChapterClick: (Int) -> Unit,
+    currentChapterIndex: Int?,
 ) {
     FastScrollLazyColumn(
         state = listState,
@@ -814,7 +869,9 @@ private fun ReaderSheetChapterList(
                 )
             } else {
                 ReaderSheetChapterItem(
-                    item = item,
+                    item = item.copy(
+                        isDur = item.id == (currentChapterIndex ?: state.book?.durChapterIndex),
+                    ),
                     showWordCount = state.action.showWordCount,
                     selectionMode = state.action.selectedIds.isNotEmpty(),
                     onClick = {
@@ -852,7 +909,7 @@ private fun ReaderSheetVolumeItem(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
+            AppIcon(
                 imageVector = Icons.Default.ExpandMore,
                 contentDescription = null,
                 modifier = Modifier
@@ -901,49 +958,53 @@ private fun ReaderSheetChapterItem(
             .fillMaxWidth()
             .padding(start = (item.tocLevel.coerceIn(0, 6) * 10).dp),
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (item.isVip && !item.isPay) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = stringResource(R.string.a11y_vip_locked),
-                            tint = LegadoTheme.colorScheme.error,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .padding(end = 4.dp),
-                        )
-                    }
-                    AppText(
-                        text = item.title,
-                        style = LegadoTheme.typography.labelMediumEmphasized,
-                        color = contentColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+            // 尾部状态图标跟随标题行居中，而不是跟随「标题 + 附加信息」整列居中，
+            // 否则有 tag 时图标会落在两行之间，且没有 tag 时还会被标题行的底部留白顶偏。
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.isVip && !item.isPay) {
+                    AppIcon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = stringResource(R.string.a11y_vip_locked),
+                        tint = LegadoTheme.colorScheme.error,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .padding(end = 4.dp),
                     )
                 }
-                if (!item.tag.isNullOrBlank()) {
-                    AppText(
-                        text = item.tag,
-                        style = LegadoTheme.typography.labelSmall,
-                        color = contentColor.copy(alpha = 0.72f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                AppText(
+                    text = item.title,
+                    modifier = Modifier.weight(1f),
+                    style = LegadoTheme.typography.labelMediumEmphasized,
+                    color = contentColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ChapterStatusIcons(
+                    item = item,
+                    iconSize = 14.dp,
+                    spacing = 3.dp,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+                ReaderSheetChapterStatus(
+                    item = item,
+                    showWordCount = showWordCount,
+                    enabled = !selectionMode,
+                    onDownloadClick = onDownloadClick,
+                )
             }
-            ReaderSheetChapterStatus(
-                item = item,
-                showWordCount = showWordCount,
-                enabled = !selectionMode,
-                onDownloadClick = onDownloadClick,
-            )
+            if (!item.tag.isNullOrBlank()) {
+                AppText(
+                    text = item.tag,
+                    modifier = Modifier.padding(top = 2.dp),
+                    style = LegadoTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -988,30 +1049,47 @@ private fun ReaderSheetChapterStatus(
         item.downloadState == DownloadState.SUCCESS -> ReaderSheetStatusIcon(
             imageVector = Icons.Default.CheckCircle,
         )
-        item.downloadState == DownloadState.ERROR -> IconButton(
-            onClick = onDownloadClick,
+        item.downloadState == DownloadState.ERROR -> ReaderSheetStatusIconButton(
+            imageVector = Icons.Default.Refresh,
             enabled = enabled,
-            modifier = Modifier.size(32.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = stringResource(R.string.a11y_retry_chapter, item.title),
-                tint = LegadoTheme.colorScheme.error,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        item.downloadState == DownloadState.NONE -> IconButton(
+            contentDescription = stringResource(R.string.a11y_retry_chapter, item.title),
             onClick = onDownloadClick,
+        )
+
+        item.downloadState == DownloadState.NONE -> ReaderSheetStatusIconButton(
+            imageVector = Icons.Outlined.DownloadForOffline,
             enabled = enabled,
-            modifier = Modifier.size(32.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.DownloadForOffline,
-                contentDescription = stringResource(R.string.download_chapter, item.title),
-                tint = LegadoTheme.colorScheme.outline,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+            contentDescription = stringResource(R.string.download_chapter, item.title),
+            onClick = onDownloadClick,
+        )
+    }
+}
+
+/**
+ * 可点击的状态图标：与 [ReaderSheetStatusIcon] 占同一槽位（32dp 宽 × 16dp 高），
+ * 不再用 32dp 见方的按钮，避免下载/重试态把整行撑高、让上下留白看起来比别的大。
+ */
+@Composable
+private fun ReaderSheetStatusIconButton(
+    imageVector: ImageVector,
+    enabled: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 32.dp, height = 16.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppIcon(
+            imageVector = imageVector,
+            contentDescription = contentDescription,
+            tint = LegadoTheme.colorScheme.onSurfaceVariant
+                .copy(alpha = if (enabled) 1f else 0.38f),
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -1019,7 +1097,7 @@ private fun ReaderSheetChapterStatus(
 private fun ReaderSheetStatusIcon(
     imageVector: ImageVector,
 ) {
-    Icon(
+    AppIcon(
         imageVector = imageVector,
         contentDescription = null,
         tint = LegadoTheme.colorScheme.secondary,
@@ -1029,52 +1107,91 @@ private fun ReaderSheetStatusIcon(
     )
 }
 
+/** 目录页顶栏菜单的稳定 ID：声明与分派共用，避免字面量漂移。 */
+private enum class ReaderBookTocMenuAction(val id: String, @StringRes val labelRes: Int) {
+    DownloadAll("download_all", R.string.download_all),
+    ExpandAllVolumes("expand_all_volumes", R.string.expand_volume),
+    CollapseAllVolumes("collapse_all_volumes", R.string.coll_volume),
+    UpdateToc("update_toc", R.string.update_toc),
+    TxtTocRule("txt_toc_rule", R.string.txt_toc_rule),
+    ToggleSplitLongChapter("toggle_split_long_chapter", R.string.split_long_chapters),
+}
+
 @Composable
-private fun ReaderBookTocMenu(
+private fun readerBookTocMenuGroups(state: TocUiState): ImmutableList<AppActionGroup> {
+    val book = state.book
+    val hasVolume = state.action.items.any { it.isVolume }
+    val actions = ReaderBookTocMenuAction.entries.mapNotNull { action ->
+        when (action) {
+            ReaderBookTocMenuAction.ExpandAllVolumes,
+            ReaderBookTocMenuAction.CollapseAllVolumes,
+            -> if (!hasVolume) return@mapNotNull null
+            ReaderBookTocMenuAction.TxtTocRule ->
+                if (book?.isLocal != true || !book.isLocalTxt) return@mapNotNull null
+            ReaderBookTocMenuAction.ToggleSplitLongChapter ->
+                if (book?.isLocal != true) return@mapNotNull null
+            else -> Unit
+        }
+        AppAction(
+            id = action.id,
+            label = stringResource(action.labelRes),
+            // 独立开关，不是互斥模式：用 checked 而不是 selected。
+            checked = if (action == ReaderBookTocMenuAction.ToggleSplitLongChapter) {
+                state.isSplitLongChapter
+            } else {
+                null
+            },
+        )
+    }
+    return persistentListOf(
+        AppActionGroup(id = "reader_book_toc", actions = actions.toImmutableList()),
+    )
+}
+
+private fun readerBookTocActionFor(
+    id: String,
     state: TocUiState,
     onIntent: (TocIntent) -> Unit,
-    onDismiss: () -> Unit,
     onEditLocalTocRule: (String?) -> Unit,
 ) {
-    val book = state.book
-    fun dispatch(intent: TocIntent) {
-        onDismiss()
-        onIntent(intent)
+    when (id) {
+        ReaderBookTocMenuAction.DownloadAll.id -> onIntent(TocIntent.DownloadAll)
+        ReaderBookTocMenuAction.ExpandAllVolumes.id -> onIntent(TocIntent.ExpandAllVolumes)
+        ReaderBookTocMenuAction.CollapseAllVolumes.id -> onIntent(TocIntent.CollapseAllVolumes)
+        ReaderBookTocMenuAction.UpdateToc.id -> onIntent(TocIntent.UpdateToc)
+        ReaderBookTocMenuAction.TxtTocRule.id -> onEditLocalTocRule(state.book?.tocUrl)
+        ReaderBookTocMenuAction.ToggleSplitLongChapter.id ->
+            onIntent(TocIntent.ToggleSplitLongChapter)
     }
-    RoundDropdownMenuItem(
-        text = stringResource(R.string.download_all),
-        onClick = { dispatch(TocIntent.DownloadAll) },
+}
+
+/** 书签页顶栏菜单的稳定 ID：声明与分派共用，避免字面量漂移。 */
+private enum class ReaderBookBookmarkMenuAction(val id: String, @StringRes val labelRes: Int) {
+    ExportJson("export_bookmarks_json", R.string.export_bookmarks_json),
+    ExportMarkdown("export_bookmarks_markdown", R.string.export_bookmarks_markdown),
+}
+
+@Composable
+private fun readerBookBookmarkMenuGroups(): ImmutableList<AppActionGroup> {
+    val actions = ReaderBookBookmarkMenuAction.entries.map { action ->
+        AppAction(id = action.id, label = stringResource(action.labelRes))
+    }
+    return persistentListOf(
+        AppActionGroup(id = "reader_book_bookmarks", actions = actions.toImmutableList()),
     )
-    if (state.action.items.any { it.isVolume }) {
-        RoundDropdownMenuItem(
-            text = stringResource(R.string.expand_volume),
-            onClick = { dispatch(TocIntent.ExpandAllVolumes) },
-        )
-        RoundDropdownMenuItem(
-            text = stringResource(R.string.coll_volume),
-            onClick = { dispatch(TocIntent.CollapseAllVolumes) },
-        )
+}
+
+private fun readerBookBookmarkActionFor(
+    id: String,
+    fileNameBase: String,
+    onExportBookmarks: (Boolean, String) -> Unit,
+) {
+    val markdown = when (id) {
+        ReaderBookBookmarkMenuAction.ExportJson.id -> false
+        ReaderBookBookmarkMenuAction.ExportMarkdown.id -> true
+        else -> return
     }
-    RoundDropdownMenuItem(
-        text = stringResource(R.string.update_toc),
-        onClick = { dispatch(TocIntent.UpdateToc) },
-    )
-    if (book?.isLocal == true) {
-        if (book.isLocalTxt) {
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.txt_toc_rule),
-                onClick = {
-                    onDismiss()
-                    onEditLocalTocRule(book.tocUrl)
-                },
-            )
-        }
-        RoundDropdownMenuItem(
-            text = stringResource(R.string.split_long_chapters),
-            isSelected = state.isSplitLongChapter,
-            onClick = { dispatch(TocIntent.ToggleSplitLongChapter) },
-        )
-    }
+    onExportBookmarks(markdown, "$fileNameBase.${if (markdown) "md" else "json"}")
 }
 
 @Composable
@@ -1087,6 +1204,7 @@ private fun ReaderBookBookmarksPage(
 ) {
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
     val date = remember { SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date()) }
+    val fileNameBase = "${state.book?.name ?: "bookmark"}_$date"
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1108,25 +1226,17 @@ private fun ReaderBookBookmarksPage(
                     contentDescription = stringResource(R.string.more_menu),
                     onClick = { menuExpanded = !menuExpanded },
                 )
-                RoundDropdownMenu(
-                    expanded = menuExpanded,
+                // 展开态还要给工具按钮做高亮，开合留给页面；入口只渲染弹层。
+                AppActionMenu(
+                    groups = readerBookBookmarkMenuGroups(),
+                    onAction = { id ->
+                        readerBookBookmarkActionFor(id, fileNameBase, onExportBookmarks)
+                    },
+                    modifier = Modifier.matchParentSize(),
+                    embeddedExpanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                ) {
-                    RoundDropdownMenuItem(
-                        text = stringResource(R.string.export_bookmarks_json),
-                        onClick = {
-                            menuExpanded = false
-                            onExportBookmarks(false, "${state.book?.name ?: "bookmark"}_$date.json")
-                        },
-                    )
-                    RoundDropdownMenuItem(
-                        text = stringResource(R.string.export_bookmarks_markdown),
-                        onClick = {
-                            menuExpanded = false
-                            onExportBookmarks(true, "${state.book?.name ?: "bookmark"}_$date.md")
-                        },
-                    )
-                }
+                    trigger = {},
+                )
             }
         }
         ReaderSheetBookmarkList(
@@ -1230,7 +1340,7 @@ private fun ReaderSheetBookmarkItem(
                     modifier = Modifier.weight(1f),
                 )
                 if (item.isDur) {
-                    Icon(
+                    AppIcon(
                         imageVector = Icons.Default.LocationOn,
                         contentDescription = null,
                         tint = contentColor,
@@ -1367,7 +1477,7 @@ private fun ReaderSheetMarkingItem(
                     )
                 }
                 if (item.isDur) {
-                    Icon(
+                    AppIcon(
                         imageVector = Icons.Default.LocationOn,
                         contentDescription = null,
                         tint = contentColor,

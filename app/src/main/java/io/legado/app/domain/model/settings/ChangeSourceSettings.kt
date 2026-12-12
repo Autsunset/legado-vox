@@ -4,6 +4,8 @@ import io.legado.app.domain.usecase.ChangeSourceMigrationOptions
 
 data class ChangeSourceSettings(
     val searchScope: String = "",
+    /** 封面换源的书源范围，独立于 [searchScope]；两个面板互不联动。 */
+    val coverSearchScope: String = "",
     val checkAuthor: Boolean = false,
     val loadInfo: Boolean = false,
     val loadToc: Boolean = false,
@@ -14,6 +16,7 @@ data class ChangeSourceSettings(
     val migrateCover: Boolean = true,
     val migrateCategory: Boolean = true,
     val migrateRemark: Boolean = true,
+    val migrateAuthor: Boolean = true,
     val migrateReadConfig: Boolean = true,
     val deleteDownloadedChapters: Boolean = false,
 ) {
@@ -24,6 +27,7 @@ data class ChangeSourceSettings(
         migrateCover = migrateCover,
         migrateCategory = migrateCategory,
         migrateRemark = migrateRemark,
+        migrateAuthor = migrateAuthor,
         migrateReadConfig = migrateReadConfig,
         deleteDownloadedChapters = deleteDownloadedChapters,
     )

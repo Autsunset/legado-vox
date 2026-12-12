@@ -62,7 +62,9 @@ interface ReadRecordDao {
             book.customCoverUrl AS customCoverUrl,
             book.durChapterTitle AS chapterTitle,
             book.totalChapterNum AS totalChapterNum,
-            book.durChapterIndex AS chapterIndex
+            book.durChapterIndex AS chapterIndex,
+            CASE WHEN book.isPrivate = 1 OR (book.`group` & $PRIVATE_GROUP_MASK) <> 0
+                THEN 1 ELSE 0 END AS isPrivate
         FROM recent
         LEFT JOIN books AS book ON book.bookUrl = (
             SELECT candidate.bookUrl
@@ -130,21 +132,25 @@ interface ReadRecordDao {
     @Query("DELETE FROM readRecordDetail WHERE bookName = :bookName AND bookAuthor = :bookAuthor")
     fun deleteDetailByName(bookName: String, bookAuthor: String)
 
+    /** 删除指定书籍指定日期的统计详情。 */
+    @Query("DELETE FROM readRecordDetail WHERE bookName = :bookName AND bookAuthor = :bookAuthor AND date = :date")
+    suspend fun deleteDetailByNameAndDate(bookName: String, bookAuthor: String, date: String)
+
     /**
-     * 获取指定书籍的最后一条阅读会话
+     * 获取指定书籍的最后一条阅读时段记录
      * 用于判断是否可以合并
      */
     @Query("SELECT * FROM readRecordSession WHERE bookName = :bookName AND bookAuthor = :bookAuthor ORDER BY endTime DESC LIMIT 1")
     suspend fun getLatestSessionByBook(bookName: String, bookAuthor: String): ReadRecordSession?
 
     /**
-     * 更新现有的会话
+     * 更新现有的阅读时段记录
      */
     @Update
     suspend fun updateSession(session: ReadRecordSession)
 
     /**
-     * 插入阅读会话记录。
+     * 插入阅读时段记录。
      */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertSession(session: ReadRecordSession)
@@ -167,7 +173,8 @@ interface ReadRecordDao {
     @Query(
         """
         SELECT * FROM readRecord
-        WHERE NOT (deviceId = :deviceId AND bookName = :bookName AND bookAuthor = :bookAuthor)
+        WHERE deviceId = :deviceId
+        AND NOT (bookName = :bookName AND bookAuthor = :bookAuthor)
         ORDER BY
             CASE WHEN bookName = :bookName THEN 0 ELSE 1 END,
             lastRead DESC
@@ -179,8 +186,21 @@ interface ReadRecordDao {
         bookAuthor: String
     ): List<ReadRecord>
 
+    /** 聚合列表项没有真实设备 ID，跨设备查询可供合并的其他记录。 */
+    @Query(
+        """
+        SELECT * FROM readRecord
+        WHERE NOT (bookName = :bookName AND bookAuthor = :bookAuthor)
+        ORDER BY CASE WHEN bookName = :bookName THEN 0 ELSE 1 END, lastRead DESC
+        """
+    )
+    suspend fun getMergeCandidatesAcrossDevices(
+        bookName: String,
+        bookAuthor: String,
+    ): List<ReadRecord>
+
     /**
-     * 获取某一天某一本书的所有会话记录
+     * 获取某一天某一本书的所有阅读时段记录
      */
     @Query("""
         SELECT * FROM readRecordSession 
@@ -198,7 +218,7 @@ interface ReadRecordDao {
     ): List<ReadRecordSession>
 
     /**
-     * 获取某一天所有书籍的会话记录
+     * 获取某一天所有书籍的阅读时段记录
      */
     @Query("""
     SELECT * FROM readRecordSession 
@@ -211,9 +231,27 @@ interface ReadRecordDao {
     @Query("SELECT * FROM readRecordDetail WHERE deviceId = :deviceId AND date = :date AND (bookName LIKE '%' || :query || '%' OR bookAuthor LIKE '%' || :query || '%')")
     suspend fun searchDetailsByDate(deviceId: String, date: String, query: String): List<ReadRecordDetail>
 
-    // 清除会话记录
+    // 清除阅读时段记录
     @Query("DELETE FROM readRecordSession WHERE bookName = :bookName AND bookAuthor = :bookAuthor")
     fun deleteSessionByName(bookName: String, bookAuthor: String)
+
+    /** 按阅读时段内容删除记录，用于跨设备删除同一阅读时段的同步副本。 */
+    @Query("DELETE FROM readRecordSession WHERE bookName = :bookName AND bookAuthor = :bookAuthor AND startTime = :startTime AND endTime = :endTime AND words = :words")
+    suspend fun deleteSessionByIdentity(
+        bookName: String,
+        bookAuthor: String,
+        startTime: Long,
+        endTime: Long,
+        words: Long,
+    )
+
+    /** 获取所有设备中指定书名和作者的汇总记录。 */
+    @Query("SELECT * FROM readRecord WHERE bookName = :bookName AND bookAuthor = :bookAuthor")
+    suspend fun getReadRecordsByName(bookName: String, bookAuthor: String): List<ReadRecord>
+
+    /** 获取所有设备中指定书名但作者为空的旧记录。 */
+    @Query("SELECT * FROM readRecord WHERE bookName = :bookName AND bookAuthor = ''")
+    suspend fun getUnknownAuthorRecords(bookName: String): List<ReadRecord>
 
     @Query("SELECT * FROM readRecordDetail ORDER BY date DESC, lastReadTime DESC")
     fun getAllDetails(): Flow<List<ReadRecordDetail>>
@@ -224,8 +262,38 @@ interface ReadRecordDao {
     @Query("SELECT * FROM readRecordSession WHERE deviceId = :deviceId ORDER BY startTime ASC")
     fun getAllSessions(deviceId: String): Flow<List<ReadRecordSession>>
 
+    /** 获取所有设备的阅读时段记录，供跨设备时间线聚合使用。 */
+    @Query("SELECT * FROM readRecordSession ORDER BY startTime ASC")
+    fun getAllSessions(): Flow<List<ReadRecordSession>>
+
     @Query("SELECT * FROM readRecordSession WHERE deviceId = :deviceId AND bookName = :bookName AND bookAuthor = :bookAuthor")
     suspend fun getSessionsByBook(deviceId: String, bookName: String, bookAuthor: String): List<ReadRecordSession>
+
+    /** 清理跨设备同步产生的重复阅读时段（忽略 deviceId），只保留最早写入的一行。 */
+    @Query(
+        """
+        DELETE FROM readRecordSession
+        WHERE id NOT IN (
+            SELECT MIN(id) FROM readRecordSession
+            GROUP BY bookName, bookAuthor, bookUrl, startTime, endTime, words
+        )
+        """
+    )
+    suspend fun deleteDuplicateSessions()
+
+    /** 阅读记录合并后，仅清理目标设备下该书的重复时段。 */
+    @Query(
+        """
+        DELETE FROM readRecordSession
+        WHERE id NOT IN (
+            SELECT MIN(id) FROM readRecordSession
+            WHERE deviceId = :deviceId AND bookName = :bookName AND bookAuthor = :bookAuthor
+            GROUP BY bookName, bookAuthor, bookUrl, startTime, endTime, words
+        )
+        AND deviceId = :deviceId AND bookName = :bookName AND bookAuthor = :bookAuthor
+        """
+    )
+    suspend fun deleteDuplicateSessionsByBook(deviceId: String, bookName: String, bookAuthor: String)
 
     @Query(
         """
@@ -233,8 +301,10 @@ interface ReadRecordDao {
         WHERE deviceId = :deviceId
         AND bookName = :bookName
         AND bookAuthor = :bookAuthor
+        AND bookUrl = :bookUrl
         AND startTime = :startTime
         AND endTime = :endTime
+        AND words = :words
         LIMIT 1
         """
     )
@@ -242,15 +312,41 @@ interface ReadRecordDao {
         deviceId: String,
         bookName: String,
         bookAuthor: String,
+        bookUrl: String,
         startTime: Long,
-        endTime: Long
+        endTime: Long,
+        words: Long
     ): ReadRecordSession?
+
+    /** 按书籍副本取全部阅读时段，用于副本归属迁移前的快照。 */
+    @Query("SELECT * FROM readRecordSession WHERE bookUrl = :bookUrl ORDER BY startTime ASC")
+    suspend fun getSessionsByBookUrl(bookUrl: String): List<ReadRecordSession>
+
+    /**
+     * 把某个书籍副本的阅读时段整体交给另一个副本。
+     *
+     * 迁移/换源后旧书被删除，会话必须改挂新副本，否则新副本会从零开始计时、
+     * 旧时长变成孤儿；若新书书名作者发生变化，会话的聚合键同步改写。
+     */
+    @Query(
+        """
+        UPDATE readRecordSession
+        SET bookUrl = :newBookUrl, bookName = :newBookName, bookAuthor = :newBookAuthor
+        WHERE bookUrl = :oldBookUrl
+        """
+    )
+    suspend fun reassignSessionOwnership(
+        oldBookUrl: String,
+        newBookUrl: String,
+        newBookName: String,
+        newBookAuthor: String,
+    )
 
     @Query("SELECT * FROM readRecordSession WHERE deviceId = :deviceId AND bookName = :bookName AND bookAuthor = :bookAuthor ORDER BY startTime DESC")
     fun getSessionsByBookFlow(deviceId: String, bookName: String, bookAuthor: String): Flow<List<ReadRecordSession>>
 
-    @Query("SELECT readTime FROM readRecord WHERE deviceId = :deviceId AND bookName = :bookName AND bookAuthor = :bookAuthor")
-    fun getReadTimeFlow(deviceId: String, bookName: String, bookAuthor: String): Flow<Long?>
+    @Query("SELECT SUM(readTime) FROM readRecord WHERE bookName = :bookName AND bookAuthor = :bookAuthor")
+    fun getReadTimeFlow(bookName: String, bookAuthor: String): Flow<Long?>
 
     @Delete
     suspend fun deleteDetail(detail: ReadRecordDetail)

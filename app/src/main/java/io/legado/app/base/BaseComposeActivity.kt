@@ -1,8 +1,12 @@
 package io.legado.app.base
 
+import android.animation.ValueAnimator
+import android.content.ContentResolver
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -12,7 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.compositionContext
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.os.LocaleListCompat
 import androidx.core.view.WindowCompat
@@ -31,9 +38,9 @@ import io.legado.app.domain.model.settings.diffFrom
 import io.legado.app.help.config.ThemeConfigStore
 import io.legado.app.ui.book.read.eyeProtectionColorFilter
 import io.legado.app.ui.book.read.rememberEyeProtectionActive
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.AppTheme
 import io.legado.app.ui.theme.LegadoTheme
-import io.legado.app.ui.theme.ThemeResolver
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.disableAutoFill
 import io.legado.app.utils.isNightMode
@@ -66,6 +73,9 @@ abstract class BaseComposeActivity(
 
         super.onCreate(savedInstanceState)
         lastUiConfiguration = appUiConfigurationGateway.currentConfiguration
+        // Prevent ViewRootImpl from falling back to SOFT_INPUT_ADJUST_PAN on top of Compose IME insets.
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
@@ -75,9 +85,23 @@ abstract class BaseComposeActivity(
         // Compose 入口
         val initialUiConfiguration = appUiConfigurationGateway.currentConfiguration
         val initialThemeSettings = themeSettingsGateway.currentSettings
+        if (initialUiConfiguration.appShell.eInkGlobalMode) {
+            applyZeroActivityTransition(isOpen = true)
+        }
+        val durationScale = DynamicMotionDurationScale(
+            contentResolver = contentResolver,
+            initialDisabled = initialUiConfiguration.appShell.eInkGlobalMode,
+        )
+        window.decorView.compositionContext = window.decorView.createLifecycleAwareWindowRecomposer(
+            coroutineContext = durationScale,
+            lifecycle = lifecycle,
+        )
         setContent {
             val uiConfiguration by appUiConfigurationGateway.configuration
                 .collectAsStateWithLifecycle(initialUiConfiguration)
+            SideEffect {
+                durationScale.disableAnimations = uiConfiguration.appShell.eInkGlobalMode
+            }
             AppTheme(configuration = uiConfiguration) {
                 SyncWindowBackground()
                 val themeSettings by themeSettingsGateway.settings
@@ -174,10 +198,13 @@ abstract class BaseComposeActivity(
     @Composable
     private fun SyncWindowBackground() {
         if (transparent) return
-        val backgroundColor = if (ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine)) {
-            MiuixTheme.colorScheme.surface
-        } else {
-            LegadoTheme.colorScheme.background
+        val backgroundColor = when (LegadoTheme.composeEngine) {
+            ComposeEngine.Miuix -> {
+                MiuixTheme.colorScheme.surface
+            }
+            ComposeEngine.Oxygen, ComposeEngine.Material, ComposeEngine.Mochi, ComposeEngine.Coui -> {
+                LegadoTheme.colorScheme.background
+            }
         }
         SideEffect {
             if (!hasWindowBgImage) {
@@ -218,6 +245,26 @@ abstract class BaseComposeActivity(
         }
     }
 
+    override fun finish() {
+        super.finish()
+        if (appUiConfigurationGateway.currentConfiguration.appShell.eInkGlobalMode) {
+            applyZeroActivityTransition(isOpen = false)
+        }
+    }
+
+    private fun applyZeroActivityTransition(isOpen: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(
+                if (isOpen) OVERRIDE_TRANSITION_OPEN else OVERRIDE_TRANSITION_CLOSE,
+                0,
+                0,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
     override fun onDestroy() {
         traceConfiguration(
             "onDestroy changingConfigurations=0x${changingConfigurations.toString(16)} " +
@@ -232,6 +279,29 @@ abstract class BaseComposeActivity(
             "UiConfiguration",
             "${javaClass.simpleName}@${System.identityHashCode(this)} $event",
         )
+    }
+
+    internal class DynamicMotionDurationScale(
+        private val contentResolver: ContentResolver,
+        initialDisabled: Boolean,
+    ) : MotionDurationScale {
+        @Volatile
+        var disableAnimations: Boolean = initialDisabled
+
+        override val scaleFactor: Float
+            get() = if (disableAnimations) {
+                0f
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ValueAnimator.getDurationScale()
+            } else {
+                runCatching {
+                    Settings.Global.getFloat(
+                        contentResolver,
+                        Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f,
+                    )
+                }.getOrDefault(1f)
+            }
     }
 
 }

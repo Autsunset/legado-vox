@@ -5,6 +5,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.TxtTocRule
+import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.exception.EmptyFileException
 import io.legado.app.help.DefaultData
 import io.legado.app.help.book.isLocalModified
@@ -13,14 +14,15 @@ import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.Utf8BomUtils
+import org.koin.core.context.GlobalContext
 import java.io.FileNotFoundException
 import java.nio.charset.Charset
-import java.util.regex.Matcher
-import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 import kotlin.math.min
 
 class TextFile(private var book: Book) {
+
+    private val readSettingsGateway get() = GlobalContext.get().get<ReadSettingsGateway>()
 
     @Suppress("ConstPropertyName")
     companion object {
@@ -60,9 +62,6 @@ class TextFile(private var book: Book) {
     //默认从文件中获取数据的长度
     private val bufferSize = 512000
 
-    //没有标题的时候，每个章节的最大长度
-    private val maxLengthWithNoToc = 10 * 1024
-
     //使用正则划分目录，每个章节的最大允许长度
     private val maxLengthWithToc = 102400
 
@@ -99,7 +98,7 @@ class TextFile(private var book: Book) {
             }
         }
         val volumePattern = getVolumePattern(book.tocUrl)
-        val (toc, wordCount) = analyze(book.tocUrl.toPattern(Pattern.MULTILINE), volumePattern)
+        val (toc, wordCount) = analyze(Regex(book.tocUrl, RegexOption.MULTILINE), volumePattern)
         book.wordCount = StringUtils.wordCountFormat(wordCount)
         book.upKind()
         toc.forEachIndexed { index, bookChapter ->
@@ -158,8 +157,8 @@ class TextFile(private var book: Book) {
     /**
      * 按规则解析目录
      */
-    private fun analyze(pattern: Pattern?, volumePattern: Pattern? = null): Pair<ArrayList<BookChapter>, Int> {
-        if (pattern == null || pattern.pattern().isNullOrEmpty()) {
+    private fun analyze(pattern: Regex?, volumePattern: Regex? = null): Pair<ArrayList<BookChapter>, Int> {
+        if (pattern == null || pattern.pattern.isEmpty()) {
             return analyze()
         }
         val toc = arrayListOf<BookChapter>()
@@ -200,35 +199,32 @@ class TextFile(private var book: Book) {
                 //当前Block下使过的String的指针
                 var seekPos = 0
                 //进行正则匹配
-                val matcher: Matcher = pattern.matcher(blockContent)
-                //如果存在相应章节
-                while (matcher.find()) { //获取匹配到的字符在字符串中的起始位置
-                    val chapterStart = matcher.start()
+                for (m in pattern.findAll(blockContent)) { //获取匹配到的字符在字符串中的起始位置
+                    val chapterStart = m.range.first
                     //获取章节内容
                     val chapterContent = blockContent.substring(seekPos, chapterStart)
                     val chapterLength = chapterContent.toByteArray(charset).size.toLong()
                     val lastStart = toc.lastOrNull()?.start ?: curOffset
                     if (book.getSplitLongChapter() && curOffset + chapterLength - lastStart > maxLengthWithToc) {
-                        toc.lastOrNull()?.let {
-                            it.end = it.start
-                            it.tag = null
-                        }
-                        //章节字数太多进行拆分
+                        // 章节太长：整段（含标题行）交给子章，并把原章从目录里去掉。
+                        // 不能保留 end == start 的空壳原章——读它既拿不到正文（会被当成“无内容”），
+                        // 又把标题行排除在所有子章之外；整本书只识别出一章时，这个空壳正好是第 0 章，
+                        // 打开书就直接读不出内容。
                         val lastTitle = toc.lastOrNull()?.title
-                        val lastTitleLength = lastTitle?.toByteArray(charset)?.size ?: 0
-                        val (chapters, wordCount) = analyze(
-                            lastStart + lastTitleLength, curOffset + chapterLength
-                        )
-                        lastTitle?.let {
+                        if (toc.isNotEmpty()) {
+                            toc.removeAt(toc.lastIndex)
+                        }
+                        val (chapters, wordCount) = analyze(lastStart, curOffset + chapterLength)
+                        lastTitle?.let { title ->
                             chapters.forEachIndexed { index, bookChapter ->
-                                bookChapter.title = "$lastTitle(${index + 1})"
+                                bookChapter.title = "$title(${index + 1})"
                             }
                         }
                         toc.addAll(chapters)
                         bookWordCount += wordCount
                         //创建当前章节
                         val curChapter = BookChapter()
-                        curChapter.title = matcher.group()
+                        curChapter.title = m.value
                         curChapter.start = curOffset + chapterLength
                         curChapter.end = curChapter.start
                         toc.add(curChapter)
@@ -256,7 +252,7 @@ class TextFile(private var book: Book) {
                             }
                             //创建当前章节
                             val curChapter = BookChapter()
-                            curChapter.title = matcher.group()
+                            curChapter.title = m.value
                             curChapter.start = curOffset + chapterLength
                             curChapter.end = curChapter.start
                             toc.add(curChapter)
@@ -267,7 +263,7 @@ class TextFile(private var book: Book) {
                                 lastChapter.isVolume =
                                     chapterContent.substringAfter(lastChapter.title).isBlank()
                             } else {
-                                lastChapter.isVolume = volumePattern.matcher(lastChapter.title).find()
+                                lastChapter.isVolume = volumePattern.containsMatchIn(lastChapter.title)
                             }
                             //将当前段落添加上一章去
                             lastChapter.end = lastChapter.end!! + chapterLength
@@ -276,7 +272,7 @@ class TextFile(private var book: Book) {
                                 StringUtils.wordCountFormat(lastChapterWordCount)
                             //创建当前章节
                             val curChapter = BookChapter()
-                            curChapter.title = matcher.group()
+                            curChapter.title = m.value
                             curChapter.start = lastChapter.end
                             curChapter.end = curChapter.start
                             toc.add(curChapter)
@@ -291,7 +287,7 @@ class TextFile(private var book: Book) {
                                 lastChapter.isVolume =
                                     chapterContent.substringAfter(lastChapter.title).isBlank()
                             } else {
-                                lastChapter.isVolume = volumePattern.matcher(lastChapter.title).find()
+                                lastChapter.isVolume = volumePattern.containsMatchIn(lastChapter.title)
                             }
                             lastChapter.end =
                                 lastChapter.start!! + chapterLength
@@ -299,13 +295,13 @@ class TextFile(private var book: Book) {
                                 StringUtils.wordCountFormat(chapterContent.length)
                             //创建当前章节
                             val curChapter = BookChapter()
-                            curChapter.title = matcher.group()
+                            curChapter.title = m.value
                             curChapter.start = lastChapter.end
                             curChapter.end = curChapter.start
                             toc.add(curChapter)
                         } else { //如果章节不存在则创建章节
                             val curChapter = BookChapter()
-                            curChapter.title = matcher.group()
+                            curChapter.title = m.value
                             curChapter.start = curOffset
                             curChapter.end = curOffset
                             curChapter.wordCount =
@@ -332,18 +328,18 @@ class TextFile(private var book: Book) {
             // 检查最后一章是否为分卷（循环中无法检测到最后一章），并处理长章节拆分
             toc.lastOrNull()?.let { chapter ->
                 if (volumePattern != null) {
-                    chapter.isVolume = volumePattern.matcher(chapter.title).find()
+                    chapter.isVolume = volumePattern.containsMatchIn(chapter.title)
                 }
                 //章节字数太多进行拆分
                 if (book.getSplitLongChapter() && chapter.end!! - chapter.start!! > maxLengthWithToc) {
+                    // 同上：整段（含标题行）交给子章，不留零长度空壳原章
+                    val start = chapter.start!!
                     val end = chapter.end!!
-                    chapter.end = chapter.start
-                    chapter.tag = null
                     val lastTitle = chapter.title
-                    val lastTitleLength = lastTitle.toByteArray(charset).size
-                    val (chapters, _) = analyze(
-                        chapter.start!! + lastTitleLength, end
-                    )
+                    if (toc.isNotEmpty()) {
+                        toc.removeAt(toc.lastIndex)
+                    }
+                    val (chapters, _) = analyze(start, end)
                     chapters.forEachIndexed { index, bookChapter ->
                         bookChapter.title = "$lastTitle(${index + 1})"
                     }
@@ -364,6 +360,9 @@ class TextFile(private var book: Book) {
     ): Pair<ArrayList<BookChapter>, Int> {
         val toc = arrayListOf<BookChapter>()
         var bookWordCount = 0
+        val maxByteLengthWithNoToc = maxLengthWithNoTocBytes(
+            charset, readSettingsGateway.currentSettings.maxLengthWithNoToc
+        )
         LocalBook.getBookInputStream(book).use { bis ->
             //block的个数
             var blockPos = 0
@@ -404,10 +403,10 @@ class TextFile(private var book: Book) {
                 while (strLength > 0) {
                     chapterPos++
                     //是否长度超过一章
-                    if (strLength > maxLengthWithNoToc) { //在buffer中一章的终止点
+                    if (strLength > maxByteLengthWithNoToc) { //在buffer中一章的终止点
                         var end = length
                         //寻找换行符作为终止点
-                        for (i in chapterOffset + maxLengthWithNoToc until length) {
+                        for (i in chapterOffset + maxByteLengthWithNoToc until length) {
                             if (buffer[i] == blank) {
                                 end = i
                                 break
@@ -458,48 +457,46 @@ class TextFile(private var book: Book) {
     }
 
     /**
+     * 把无目录时章节的"字数"上限换算成 buffer 的字节长度上限。
+     * 不同编码单个汉字占用的字节数不同：UTF-8 为 3 字节、GBK/GB18030 为 2 字节、
+     * UTF-16 基本平面为 2 字节（代理对按 2 字节估算），其余单字节编码按 1 字节处理。
+     */
+    private fun maxLengthWithNoTocBytes(charset: Charset, chars: Int): Int {
+        val name = charset.name().uppercase()
+        val bytesPerChar = when {
+            name.contains("UTF-8") -> 3
+            name.startsWith("GB") -> 2
+            name.contains("UTF-16") -> 2
+            else -> 1
+        }
+        return chars * bytesPerChar
+    }
+
+    /**
      * 获取合适的目录规则
      */
     private fun getTocRule(content: String): TxtTocRule? {
-        val rules = getTocRules().reversed()
-        var maxNum = 1
-        var bestRule: TxtTocRule? = null
-        for (tocRule in rules) {
-            val pattern = try {
-                tocRule.chapterRule.toPattern(Pattern.MULTILINE)
-            } catch (e: PatternSyntaxException) {
-                AppLog.put("TXT目录规则正则语法错误:${tocRule.name}\n$e", e)
-                continue
-            }
-            val matcher = pattern.matcher(content)
-            var start = 0
-            var num = 0
-            while (matcher.find()) {
-                if (start == 0 || matcher.start() - start > 1000) {
-                    num++
-                    start = matcher.end()
-                }
-            }
-            if (num >= maxNum) {
-                maxNum = num
-                bestRule = tocRule
-            }
-        }
-        return bestRule
+        return selectTxtTocRule(
+            rules = getTocRules(),
+            sample = content,
+            onInvalidPattern = { tocRule, error ->
+                AppLog.put("TXT目录规则正则语法错误:${tocRule.name}\n$error", error)
+            },
+        )
     }
 
     /**
      * 根据章节正则查找对应的分卷正则（搜索全部规则，含已禁用的）
      */
-    private fun getVolumePattern(chapterPattern: String): Pattern? {
+    private fun getVolumePattern(chapterPattern: String): Regex? {
         if (chapterPattern.isBlank()) return null
         val rule = appDb.txtTocRuleDao.all.find { it.chapterRule == chapterPattern }
         val volumeRule = rule?.volumeRule
         if (volumeRule.isNullOrBlank()) return null
         return try {
-            volumeRule.toPattern(Pattern.MULTILINE)
+            Regex(volumeRule, RegexOption.MULTILINE)
         } catch (e: PatternSyntaxException) {
-            AppLog.put("TXT分卷规则正则语法错误:${rule?.name}\n$e", e)
+            AppLog.put("TXT分卷规则正则语法错误:${rule.name}\n$e", e)
             null
         }
     }

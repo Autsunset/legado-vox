@@ -1,10 +1,15 @@
 package io.legado.app.ui.book.source.manage
 
 import android.app.Application
+import android.net.Uri
 import android.text.TextUtils
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonParser
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppPattern
 import io.legado.app.data.entities.BookSource
@@ -22,19 +27,18 @@ import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.http.decompressed
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
-import io.legado.app.help.http.text
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.ui.widget.components.importComponents.BaseImportUiState
 import io.legado.app.ui.widget.components.importComponents.ImportItemWrapper
 import io.legado.app.ui.widget.components.importComponents.ImportStatus
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
-import io.legado.app.utils.fromJsonArray
-import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.inputStream
 import io.legado.app.utils.isAbsUrl
-import io.legado.app.utils.isJsonArray
-import io.legado.app.utils.isJsonObject
+import io.legado.app.utils.isUri
 import io.legado.app.utils.splitNotBlank
+import java.io.Reader
+import java.io.StringReader
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
@@ -107,37 +111,58 @@ class BookSourceViewModel(
         }
     }
 
-    private val listState = combine(
+    private val sourceFilter = combine(searchKey, filter) { query, activeFilter ->
+        SourceFilter(query, activeFilter)
+    }
+
+    private val sourceSort = combine(sort, sortAscending, groupByDomain) {
+            activeSort,
+            ascending,
+            byDomain,
+        ->
+        SourceSort(activeSort, ascending, byDomain)
+    }
+
+    private val importedOrFilteredItems = combine(
         repository.flowAll(),
-        repository.flowGroups(),
-        searchKey,
-        isSearchMode,
-        filter,
-        selectedIds,
-        sort,
-        sortAscending,
-        groupByDomain,
         localItems,
-        enabledOverrides,
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val sourceItems = (values[0] as List<BookSourcePart>)
-        val groups = values[1] as List<String>
-        val query = values[2] as String
-        val searchMode = values[3] as Boolean
-        val activeFilter = values[4] as String?
-        val selected = values[5] as Set<String>
-        val activeSort = values[6] as BookSourceSort
-        val ascending = values[7] as Boolean
-        val byDomain = values[8] as Boolean
-        val local = values[9] as List<BookSourcePart>?
-        val pendingEnabled = values[10] as Map<String, Boolean>
-        val visible = if (local == null) {
-            sourceItems.filterFor(activeFilter, query).sortFor(activeSort, ascending, byDomain)
+        sourceFilter,
+    ) { sourceItems, local, activeFilter ->
+        if (local == null) {
+            sourceItems.filterFor(activeFilter.name, activeFilter.query)
         } else {
             val latestById = sourceItems.associateBy { it.bookSourceUrl }
             local.mapNotNull { latestById[it.bookSourceUrl] }
         }
+    }
+
+    private val visibleItems = combine(importedOrFilteredItems, localItems, sourceSort) {
+            items,
+            local,
+            activeSort,
+        ->
+        if (local == null) {
+            items.sortFor(activeSort.sort, activeSort.ascending, activeSort.groupByDomain)
+        } else {
+            items
+        }
+    }
+
+    private val listConfiguration = combine(
+        sourceFilter,
+        isSearchMode,
+        selectedIds,
+        sourceSort,
+        enabledOverrides,
+    ) { activeFilter, searchMode, selected, activeSort, pendingEnabled ->
+        ListConfiguration(activeFilter, searchMode, selected, activeSort, pendingEnabled)
+    }
+
+    private val listState = combine(
+        visibleItems,
+        repository.flowGroups(),
+        listConfiguration,
+    ) { visible, groups, configuration ->
         BookSourceUiState(
             items = visible.map { source ->
                 BookSourceItemUi(
@@ -145,26 +170,47 @@ class BookSourceViewModel(
                     domain = NetworkUtils.getSubDomainOrNull(source.bookSourceUrl) ?: "#",
                     name = source.bookSourceName,
                     group = source.bookSourceGroup,
-                    enabled = pendingEnabled[source.bookSourceUrl] ?: source.enabled,
+                    enabled = configuration.enabledOverrides[source.bookSourceUrl] ?: source.enabled,
                     enabledExplore = source.enabledExplore,
                     hasLoginUrl = source.hasLoginUrl,
                     hasExploreUrl = source.hasExploreUrl,
                     customOrder = source.customOrder,
                 )
             }.toImmutableList(),
-            selectedIds = selected.intersect(visible.map { it.bookSourceUrl }.toSet())
+            selectedIds = configuration.selectedIds.intersect(visible.map { it.bookSourceUrl }.toSet())
                 .toImmutableSet(),
-            searchKey = query,
-            groupFilterName = activeFilter?.displayName(application),
-            activeFilter = activeFilter,
+            searchKey = configuration.filter.query,
+            groupFilterName = configuration.filter.name?.displayName(application),
+            activeFilter = configuration.filter.name,
             groups = groups.toImmutableList(),
-            sort = activeSort,
-            sortAscending = ascending,
-            groupByDomain = byDomain,
-            interaction = io.legado.app.ui.widget.components.list.InteractionState(isSearchMode = searchMode),
+            sort = configuration.sort.sort,
+            sortAscending = configuration.sort.ascending,
+            groupByDomain = configuration.sort.groupByDomain,
+            interaction = io.legado.app.ui.widget.components.list.InteractionState(
+                isSearchMode = configuration.isSearchMode,
+            ),
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookSourceUiState())
+
+    private data class SourceFilter(
+        val query: String,
+        val name: String?,
+    )
+
+    private data class SourceSort(
+        val sort: BookSourceSort,
+        val ascending: Boolean,
+        val groupByDomain: Boolean,
+    )
+
+    private data class ListConfiguration(
+        val filter: SourceFilter,
+        val isSearchMode: Boolean,
+        val selectedIds: Set<String>,
+        val sort: SourceSort,
+        val enabledOverrides: Map<String, Boolean>,
+    )
 
     val uiState = combine(
         listState,
@@ -188,6 +234,10 @@ class BookSourceViewModel(
             ) else null,
             checkOptions = BookSourceCheckOptionsUi(
                 timeoutSeconds = settings.timeoutMillis / 1000,
+                threadCount = settings.threadCount,
+                writeSourceComment = settings.writeSourceComment,
+                quickMode = settings.quickMode,
+                checkDomain = settings.checkDomain,
                 checkSearch = settings.checkSearch,
                 checkDiscovery = settings.checkDiscovery,
                 checkInfo = settings.checkInfo,
@@ -244,6 +294,7 @@ class BookSourceViewModel(
             is BookSourceIntent.RemoveFromGroup -> updateGroups(intent.ids, intent.group, false)
             is BookSourceIntent.UpdateGroup -> updateGroup(intent.old, intent.new)
             is BookSourceIntent.DeleteGroup -> updateGroup(intent.group, "")
+            is BookSourceIntent.DeleteGroups -> deleteGroups(intent.groups)
             is BookSourceIntent.CheckSelectedInterval -> checkInterval(intent.ids)
             is BookSourceIntent.StartCheck -> {
                 if (checkGateway.state.value.isRunning) {
@@ -265,7 +316,7 @@ class BookSourceViewModel(
             }
 
             BookSourceIntent.CancelCheck -> _effects.tryEmit(BookSourceEffect.CancelCheck)
-            is BookSourceIntent.Import -> importSources(intent.text)
+            is BookSourceIntent.Import -> importSources(intent.input)
             is BookSourceIntent.Export -> exportSources(intent.uri, intent.ids)
             is BookSourceIntent.Upload -> uploadSources(intent.ids)
             is BookSourceIntent.ToggleImportItem -> updateImportItems { items ->
@@ -348,6 +399,23 @@ class BookSourceViewModel(
         repository.updateSources(*sources.toTypedArray())
     }
 
+    private fun deleteGroups(groups: List<String>) = launch {
+        val toRemove = groups.toSet()
+        val allSources = mutableMapOf<String, io.legado.app.data.entities.BookSource>()
+        groups.forEach { group ->
+            repository.getByGroup(group).forEach { source ->
+                val current = allSources.getOrPut(source.bookSourceUrl) { source }
+                current.bookSourceGroup?.splitNotBlank(",")?.toHashSet()?.let { set ->
+                    set.removeAll(toRemove)
+                    current.bookSourceGroup = TextUtils.join(",", set)
+                }
+            }
+        }
+        if (allSources.isNotEmpty()) {
+            repository.updateSources(*allSources.values.toTypedArray())
+        }
+    }
+
     private fun moveToEdge(ids: Set<String>, toTop: Boolean) = launch {
         repository.moveToEdge(parts(ids), toTop)
     }
@@ -369,16 +437,20 @@ class BookSourceViewModel(
         }
     }
 
+    /**
+     * 提交拖动后的顺序。
+     *
+     * 被拖动的这一批书源放回它们原本占的位次（所以带分组/搜索过滤时不会把可见项挤到最前面），
+     * 然后把全表的 customOrder 归一化成唯一值：`customOrder` 会因为导入、合并出现重复，
+     * 重复的序号无法表达交换后的顺序，不能直接沿用它们分配槽位。
+     *
+     * 升序列表里越靠前 customOrder 越小，降序列表里越靠前 customOrder 越大，否则保存后
+     * 重新排序会把列表整体反转。
+     */
     private fun commitSortOrder(ids: List<String>, ascending: Boolean) = launch {
-        val sourcesById = repository.getAllPart().associateBy { it.bookSourceUrl }
-        val orderSlots = ids.mapNotNull { sourcesById[it]?.customOrder }
-            .let { if (ascending) it.sorted() else it.sortedDescending() }
-        val ordered = ids.mapIndexedNotNull { index, id ->
-            sourcesById[id]?.copy(
-                customOrder = orderSlots.getOrNull(index) ?: return@mapIndexedNotNull null
-            )
-        }
-        repository.updateOrder(ordered)
+        if (ids.isEmpty()) return@launch
+        val ordered = reorderBookSources(repository.getAllPart(), ids, ascending)
+        if (ordered.isNotEmpty()) repository.updateOrder(ordered)
     }
 
     private fun checkInterval(ids: Set<String>) {
@@ -392,22 +464,42 @@ class BookSourceViewModel(
         importState.value = BaseImportUiState.Loading
         launch {
             runCatching {
-                val text = if (input.isAbsUrl()) {
-                    okHttpClient.newCallResponseBody {
-                        if (input.endsWith("#requestWithoutUA")) {
-                            url(input.substringBeforeLast("#requestWithoutUA")); header(
-                                AppConst.UA_NAME,
-                                "null"
-                            )
-                        } else url(input)
-                    }.decompressed().text("utf-8")
-                } else input
-                val sources = parseImportSources(text)
+                val sources = when {
+                    input.isAbsUrl() -> {
+                        okHttpClient.newCallResponseBody {
+                            if (input.endsWith("#requestWithoutUA")) {
+                                url(input.substringBeforeLast("#requestWithoutUA"))
+                                header(AppConst.UA_NAME, "null")
+                            } else {
+                                url(input)
+                            }
+                        }.decompressed().byteStream().bufferedReader().use { reader ->
+                            parseImportSources(reader)
+                        }
+                    }
+
+                    input.isUri() -> {
+                        input.toUri().inputStream(application).getOrThrow()
+                            .bufferedReader()
+                            .use { reader ->
+                                parseImportSources(reader)
+                            }
+                    }
+
+                    else -> StringReader(input).use { reader ->
+                        parseImportSources(reader)
+                    }
+                }
+                val existingSources = if (sources.size <= 1) {
+                    sources.associate { it.bookSourceUrl to repository.getBookSource(it.bookSourceUrl) }
+                } else {
+                    repository.getAll().associateBy { it.bookSourceUrl }
+                }
                 val settings = otherSettingsGateway.currentSettings
                 BaseImportUiState.Success(
                     source = input,
                     items = sources.map { source ->
-                        val old = repository.getBookSource(source.bookSourceUrl)
+                        val old = existingSources[source.bookSourceUrl]
                         val status = when {
                             old == null -> ImportStatus.New
                             source.lastUpdateTime > old.lastUpdateTime -> ImportStatus.Update
@@ -426,38 +518,47 @@ class BookSourceViewModel(
                 )
             }.onSuccess { importState.value = it }
                 .onFailure {
-                    importState.value = BaseImportUiState.Error(it.localizedMessage ?: "导入失败")
+                    importState.value = BaseImportUiState.Error(
+                        it.localizedMessage
+                            ?: application.getString(io.legado.app.R.string.book_source_import_failed)
+                    )
                 }
         }
     }
 
-    private suspend fun parseImportSources(text: String): List<BookSource> {
-        val sources = when {
-            text.isJsonArray() -> GSON.fromJsonArray<BookSource>(text).getOrThrow()
-            text.isJsonObject() -> {
-                val objectValue = JsonParser.parseString(text).asJsonObject
-                val sourceUrls = objectValue.getAsJsonArray("sourceUrls")
-                if (sourceUrls != null) {
-                    sourceUrls.flatMap { element ->
-                        val url = element.asString
-                        val sourceText = okHttpClient.newCallResponseBody {
-                            if (url.endsWith("#requestWithoutUA")) {
-                                url(url.substringBeforeLast("#requestWithoutUA")); header(
-                                    AppConst.UA_NAME,
-                                    "null"
-                                )
-                            } else url(url)
-                        }.decompressed().text("utf-8")
-                        parseImportSources(sourceText)
-                    }
-                } else listOf(GSON.fromJsonObject<BookSource>(text).getOrThrow())
-            }
-
-            else -> error("格式不正确")
+    /**
+     * 读取一份导入数据。`reader` 由调用方负责关闭；`sourceUrls` 清单会继续远程拉取并递归解析。
+     */
+    private suspend fun parseImportSources(reader: Reader): List<BookSource> {
+        val document = try {
+            parseBookSourceImport(reader)
+        } catch (e: BookSourceImportFormatException) {
+            // 解析异常来自 Gson，原文是英文；统一换成可本地化的格式错误提示。
+            throw IllegalStateException(
+                application.getString(io.legado.app.R.string.invalid_format), e
+            )
         }
-        require(sources.all { it.bookSourceUrl.isNotBlank() }) { "不是书源" }
+        val sources = when (document) {
+            is BookSourceImportDocument.Sources -> document.sources
+            is BookSourceImportDocument.RemoteUrls -> document.urls.flatMap { readRemoteSources(it) }
+        }
+        require(sources.all { it.bookSourceUrl.isNotBlank() }) {
+            application.getString(io.legado.app.R.string.book_source_invalid_source)
+        }
         return sources
     }
+
+    private suspend fun readRemoteSources(sourceUrl: String): List<BookSource> =
+        okHttpClient.newCallResponseBody {
+            if (sourceUrl.endsWith("#requestWithoutUA")) {
+                url(sourceUrl.substringBeforeLast("#requestWithoutUA"))
+                header(AppConst.UA_NAME, "null")
+            } else {
+                url(sourceUrl)
+            }
+        }.decompressed().byteStream().bufferedReader().use { streamReader ->
+            parseImportSources(streamReader)
+        }
 
     private fun updateImportItems(transform: (List<ImportItemWrapper<BookSource>>) -> List<ImportItemWrapper<BookSource>>) {
         val state = importState.value as? BaseImportUiState.Success<BookSource> ?: return
@@ -519,18 +620,36 @@ class BookSourceViewModel(
             ContentProcessor.upReplaceRules()
             importState.value = BaseImportUiState.Idle
             _effects.tryEmit(BookSourceEffect.ImportFinished)
-            _effects.tryEmit(BookSourceEffect.ShowSnackbar("导入完成"))
+            _effects.tryEmit(
+                BookSourceEffect.ShowSnackbar(
+                    application.getString(io.legado.app.R.string.book_source_import_success)
+                )
+            )
         }
     }
 
-    private fun exportSources(uri: android.net.Uri, ids: Set<String>) = launch {
+    private fun exportSources(uri: Uri, ids: Set<String>) = launch {
         runCatching {
             val selected = repository.getAll().filter { ids.isEmpty() || it.bookSourceUrl in ids }
             application.contentResolver.openOutputStream(uri)?.bufferedWriter()
                 ?.use { it.write(GSON.toJson(selected)) }
-                ?: error("无法打开导出文件")
-        }.onSuccess { _effects.tryEmit(BookSourceEffect.ShowSnackbar("导出成功")) }
-            .onFailure { _effects.tryEmit(BookSourceEffect.ShowSnackbar("导出失败: ${it.localizedMessage}")) }
+                ?: error(application.getString(io.legado.app.R.string.book_source_export_open_failed))
+        }.onSuccess {
+            _effects.tryEmit(
+                BookSourceEffect.ShowSnackbar(
+                    application.getString(io.legado.app.R.string.export_success)
+                )
+            )
+        }.onFailure {
+            _effects.tryEmit(
+                BookSourceEffect.ShowSnackbar(
+                    application.getString(
+                        io.legado.app.R.string.book_source_export_failed,
+                        it.localizedMessage.orEmpty(),
+                    )
+                )
+            )
+        }
     }
 
     private fun uploadSources(ids: Set<String>) = launch {
@@ -544,26 +663,131 @@ class BookSourceViewModel(
         }.onSuccess { url ->
             _effects.tryEmit(
                 BookSourceEffect.ShowSnackbar(
-                    message = "上传成功: $url",
-                    actionLabel = "复制链接",
+                    message = application.getString(io.legado.app.R.string.book_source_upload_success, url),
+                    actionLabel = application.getString(io.legado.app.R.string.copy_url),
                     url = url,
                 )
             )
         }.onFailure {
-            _effects.tryEmit(BookSourceEffect.ShowSnackbar("上传失败: ${it.localizedMessage}"))
+            _effects.tryEmit(
+                BookSourceEffect.ShowSnackbar(
+                    application.getString(
+                        io.legado.app.R.string.book_source_upload_failed,
+                        it.localizedMessage.orEmpty(),
+                    )
+                )
+            )
         }
     }
 
 }
 
+/** 导入数据的顶层形态。 */
+internal sealed interface BookSourceImportDocument {
+    /** 顶层就是书源数据：书源数组，或单个书源对象。 */
+    data class Sources(val sources: List<BookSource>) : BookSourceImportDocument
+
+    /** 顶层对象只声明了要远程拉取的地址清单。 */
+    data class RemoteUrls(val urls: List<String>) : BookSourceImportDocument
+}
+
+/** 导入数据不是可识别的书源 JSON，调用方负责翻译成本地化文案。 */
+internal class BookSourceImportFormatException(cause: Throwable? = null) :
+    Exception(cause?.message, cause)
+
+/**
+ * 流式读取一份导入 JSON。
+ *
+ * 顶层数组逐元素反序列化：既不保留整份文本，也不建整棵 JsonElement 树，只留下解析出的书源对象。
+ * 顶层对象（单个书源 / `sourceUrls` 清单）体积很小，直接建树判断形态。
+ */
+internal fun parseBookSourceImport(reader: Reader): BookSourceImportDocument {
+    val jsonReader = JsonReader(reader).apply {
+        strictness = Strictness.LENIENT
+    }
+    return try {
+        when (jsonReader.peek()) {
+            JsonToken.BEGIN_ARRAY -> BookSourceImportDocument.Sources(
+                readSourceArray(jsonReader)
+            )
+
+            JsonToken.BEGIN_OBJECT -> readSourceObject(jsonReader)
+            else -> throw BookSourceImportFormatException()
+        }
+    } catch (e: BookSourceImportFormatException) {
+        throw e
+    } catch (e: Exception) {
+        // EOF、语法错误、字段类型不符都属于「文件本身不可用」。
+        throw BookSourceImportFormatException(e)
+    }
+}
+
+private fun readSourceArray(jsonReader: JsonReader): List<BookSource> {
+    val sources = ArrayList<BookSource>()
+    jsonReader.beginArray()
+    while (jsonReader.hasNext()) {
+        // reader 版的 fromJson 只消费一个值，不校验其后的文档内容；
+        // 数组后面残留其他内容会被忽略，用于兼容手工拼接的导入文件。
+        val source: BookSource? = GSON.fromJson(jsonReader, BookSource::class.java)
+        if (source != null) sources.add(source)
+    }
+    jsonReader.endArray()
+    return sources
+}
+
+private fun readSourceObject(jsonReader: JsonReader): BookSourceImportDocument {
+    val objectValue = JsonParser.parseReader(jsonReader).asJsonObject
+    val sourceUrls = objectValue.get("sourceUrls")
+    if (sourceUrls == null) {
+        return BookSourceImportDocument.Sources(
+            listOfNotNull(GSON.fromJson(objectValue, BookSource::class.java))
+        )
+    }
+    if (!sourceUrls.isJsonArray) throw BookSourceImportFormatException()
+    return BookSourceImportDocument.RemoteUrls(
+        sourceUrls.asJsonArray.map { element ->
+            if (!element.isJsonPrimitive) throw BookSourceImportFormatException()
+            element.asString
+        }
+    )
+}
+
+internal fun reorderBookSources(
+    stored: List<BookSourcePart>,
+    ids: List<String>,
+    ascending: Boolean,
+): List<BookSourcePart> {
+    if (ids.isEmpty() || stored.isEmpty()) return emptyList()
+    // 与界面的手动排序保持一致，重复序号的条目也保留原相对顺序。
+    val uiOrder = stored.sortFor(BookSourceSort.Default, ascending, byDomain = false)
+    val byId = uiOrder.associateBy { it.bookSourceUrl }
+    val dragged = ids.mapNotNull { byId[it] }
+    if (dragged.isEmpty()) return emptyList()
+    val draggedIds = dragged.map { it.bookSourceUrl }.toSet()
+    val positions = uiOrder.withIndex()
+        .filter { it.value.bookSourceUrl in draggedIds }
+        .map { it.index }
+    val reordered = uiOrder.toMutableList()
+    positions.forEachIndexed { index, position ->
+        reordered[position] = dragged[index]
+    }
+    return reordered.mapIndexed { index, part ->
+        part.copy(customOrder = if (ascending) index + 1 else reordered.size - index)
+    }
+}
+
 private fun BookSourceCheckOptionsUi.toSettings() = CheckSourceSettings(
     timeoutMillis = timeoutSeconds * 1000,
+    threadCount = threadCount,
+    writeSourceComment = writeSourceComment,
+    quickMode = quickMode,
+    checkDomain = checkDomain,
     checkSearch = checkSearch,
     checkDiscovery = checkDiscovery,
     checkInfo = checkInfo,
     checkCategory = checkCategory,
     checkContent = checkContent,
-)
+).normalized()
 
 private fun BookSourceCheckResult.displayMessage(application: Application): String {
     val errorDetail = detail ?: application.getString(io.legado.app.R.string.unknown_error)

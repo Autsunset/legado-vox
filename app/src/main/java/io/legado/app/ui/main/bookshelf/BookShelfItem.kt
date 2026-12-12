@@ -3,6 +3,8 @@ package io.legado.app.ui.main.bookshelf
 import androidx.compose.runtime.Stable
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
+import io.legado.app.domain.model.PrivateAccessState
+import io.legado.app.help.book.shouldOpenMangaReader
 import io.legado.app.utils.splitNotBlank
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -32,6 +34,10 @@ data class BookShelfItem(
     val intro: String? = null,
     val kind: String? = null,
     val customTag: String? = null,
+    /** 收纳系列名，null 表示未收纳；同一系列的书共享这个值 */
+    val seriesId: String? = null,
+    /** 系列内卷序，仅 [seriesId] 非空时有意义 */
+    val seriesOrder: Int = 0,
     val wordCount: String? = null
 ) {
     fun getDisplayCover() = if (customCoverUrl.isNullOrEmpty()) coverUrl else customCoverUrl
@@ -42,30 +48,46 @@ data class BookShelfItem(
 
     val isImage: Boolean get() = (type and BookType.image) > 0
 
+    fun shouldOpenMangaReader(showMangaUi: Boolean): Boolean =
+        toLightBook().shouldOpenMangaReader(showMangaUi)
+
+    val isVideo: Boolean get() = (type and BookType.video) > 0
+
     val isNotShelf: Boolean get() = (type and BookType.notShelf) > 0
 
     val isNew: Boolean get() = lastCheckCount > 0
 
     fun getUnreadChapterNum() = max(totalChapterNum - durChapterIndex - 1, 0)
 
-    /**
-     * 将 DTO 转换为专为 Compose 设计的 UI 状态
-     */
-    fun toUiItem(): BookUiItem {
+    /** 仅筛选展示内容；搜索仍使用包含全部来源的 [BookUiItem.displayTags]。 */
+    fun getDisplayTags(
+        showCustomTags: Boolean = true,
+        showSourceTags: Boolean = true,
+        showWordCount: Boolean = true,
+    ): ImmutableList<String> {
         val tagList = mutableListOf<String>()
-        customTag?.splitNotBlank(",", "\n")?.filter { it.isNotBlank() }?.let {
-            tagList.addAll(it)
+        if (showCustomTags) {
+            customTag?.splitNotBlank(",", "\n")?.filter { it.isNotBlank() }?.let {
+                tagList.addAll(it)
+            }
         }
-        kind?.splitNotBlank(",", "\n")?.filter { it.isNotBlank() }?.let {
-            tagList.addAll(it.filterNot(tagList::contains))
+        if (showSourceTags) {
+            kind?.splitNotBlank(",", "\n")?.filter { it.isNotBlank() }?.let {
+                tagList.addAll(it.filterNot(tagList::contains))
+            }
         }
-        if (!wordCount.isNullOrBlank() && !tagList.contains(wordCount)) {
+        if (showWordCount && !wordCount.isNullOrBlank() && !tagList.contains(wordCount)) {
             tagList.add(wordCount)
         }
+        return tagList.toImmutableList()
+    }
 
+    /** [isPrivate] 由书架计算单本标记与私密分组的并集，这里只携带结果。 */
+    fun toUiItem(isPrivate: Boolean = false): BookUiItem {
         return BookUiItem(
             book = this,
-            displayTags = tagList.toImmutableList()
+            displayTags = getDisplayTags(),
+            isPrivate = isPrivate
         )
     }
 }
@@ -74,9 +96,19 @@ data class BookShelfItem(
  * 理想实现：专为 UI 设计的状态类
  */
 @Stable
+        /**
+         * 这本书此刻是否处于锁定态（需要脱敏）。
+         *
+         * 唯一实现：凡是判断"某本书要不要遮"的地方都走这里，
+         * 避免 UiState 与 ViewModel 各自复制一份谓词后漂移。
+         */
+fun BookUiItem.isLocked(access: PrivateAccessState, verifyOnOpenBook: Boolean): Boolean =
+    isPrivate && verifyOnOpenBook && !access.isTargetGranted(book.bookUrl, book.group)
+
 data class BookUiItem(
     val book: BookShelfItem,
-    val displayTags: ImmutableList<String>
+    val displayTags: ImmutableList<String>,
+    val isPrivate: Boolean = false
 ) {
     fun matches(key: String): Boolean {
         return book.name.contains(key, true) ||
@@ -108,5 +140,7 @@ fun BookShelfItem.toLightBook() = Book(
     canUpdate = canUpdate,
     wordCount = wordCount,
     kind = kind,
-    customTag = customTag
+    customTag = customTag,
+    seriesId = seriesId,
+    seriesOrder = seriesOrder
 )

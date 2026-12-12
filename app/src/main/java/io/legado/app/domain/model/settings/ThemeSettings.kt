@@ -44,9 +44,15 @@ data class ThemeSettings(
     val useFlexibleTopAppBar: Boolean = true,
     val topBarButtonStyle: String = "tonal",
     val mergeTopBarActions: Boolean = false,
+    val mochiTopBarLiquidGlass: Boolean = true,
+    val mochiScrollEdgeBlurEnabled: Boolean = true,
+    /** Legacy value for older builds. Current top bars use [useHyperOs4Components]. */
+    val miuixTopBarLiquidGlass: Boolean = false,
+    val useHyperOs4Components: Boolean = false,
     val bookInfoFollowCoverColor: Boolean = true,
     val bookInfoNetworkCoverBackground: String = "on",
     val bookInfoDefaultCoverBackground: String = "on",
+    val bookInfoAuthorSearchFallback: Boolean = false,
     val bookInfoInputColor: Int = 0,
     val backgroundImageLight: String? = null,
     val backgroundImageDark: String? = null,
@@ -72,7 +78,15 @@ data class ThemeSettings(
     val showRefactorTip: Boolean = true,
     val enableCustomTagColors: Boolean = false,
     val customTagColorsJson: String? = null,
-)
+) {
+    /**
+     * 是否选择了电纸书主题（`appTheme == "4"`）。
+     *
+     * 只表达持久化的主题选择；全局电纸书模式对 UI 的影响见 [AppUiConfiguration.isEInkTheme]。
+     */
+    val isEInkAppTheme: Boolean
+        get() = appTheme == "4"
+}
 
 val ThemeSettings.isEyeProtectionConfigured: Boolean
     get() = eyeProtectionEnabled || eyeProtectionAutoNight

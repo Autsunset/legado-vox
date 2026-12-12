@@ -14,13 +14,15 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import io.legado.app.R
 import io.legado.app.data.entities.Book
+import io.legado.app.domain.gateway.MangaSettingsGateway
 import io.legado.app.help.book.isAudio
-import io.legado.app.help.book.isImage
-import io.legado.app.help.book.isLocal
-import io.legado.app.ui.config.readMangaConfig.ReadMangaConfig
-import io.legado.app.ui.book.audio.AudioPlayActivity
+import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.shouldOpenMangaReader
 import io.legado.app.ui.main.MainActivity
-import io.legado.app.ui.widget.dialog.TextDialog
+import org.koin.core.context.GlobalContext
+
+private val mangaSettingsGateway
+    get() = GlobalContext.get().get<MangaSettingsGateway>()
 
 inline fun <reified T : DialogFragment> Fragment.showDialogFragment(
     arguments: Bundle.() -> Unit = {}
@@ -54,24 +56,21 @@ fun Fragment.startActivityForBook(
     book: Book,
     configIntent: Intent.() -> Unit = {},
 ) {
+    val openMangaReader = book.shouldOpenMangaReader(mangaSettingsGateway.currentSettings.showMangaUi)
     val intent = when {
-        book.isAudio -> Intent(requireActivity(), AudioPlayActivity::class.java)
-        !book.isLocal && book.isImage && ReadMangaConfig.showMangaUi ->
+        book.isVideo -> MainActivity.createVideoPlayIntent(requireActivity(), book.bookUrl)
+        book.isAudio -> MainActivity.createAudioPlayIntent(requireActivity(), book.bookUrl)
+        openMangaReader ->
             MainActivity.createReadMangaIntent(requireActivity(), book.bookUrl)
 
         else -> MainActivity.createReadBookIntent(requireActivity(), book.bookUrl)
     }
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (book.isAudio || (!book.isLocal && book.isImage && ReadMangaConfig.showMangaUi)) {
+    if (book.isAudio || openMangaReader) {
         intent.putExtra("bookUrl", book.bookUrl)
     }
     intent.apply(configIntent)
     startActivity(intent)
-}
-
-fun Fragment.showHelp(fileName: String) {
-    val mdText = String(requireContext().assets.open("web/help/md/${fileName}.md").readBytes())
-    showDialogFragment(TextDialog(getString(R.string.help), mdText, TextDialog.Mode.MD))
 }
 
 val Fragment.isCreated

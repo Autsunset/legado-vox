@@ -6,7 +6,7 @@ import io.legado.app.ui.config.ConfigTag
 
 object MainIntent {
     const val EXTRA_START_ROUTE = "startRoute"
-    const val EXTRA_WEB_SERVICE_LOCAL_NETWORK = "webServiceLocalNetwork"
+    internal const val EXTRA_ROUTE_HOME_AS_PARENT = "routeHomeAsParent"
     const val EXTRA_CACHE_GROUP_ID = "extra_cache_group_id"
     const val EXTRA_SEARCH_KEY = "extra_search_key"
     const val EXTRA_SEARCH_SCOPE = "extra_search_scope"
@@ -18,6 +18,7 @@ object MainIntent {
     const val EXTRA_CHARACTER_ID = "characterId"
     const val EXTRA_ENTRY_ID = "entryId"
     const val EXTRA_EVENT_ID = "eventId"
+    const val EXTRA_OPEN_READ_ALOUD_PLAYER = "openReadAloudPlayer"
     const val EXTRA_READ_ALOUD = "readAloud"
     const val EXTRA_IN_BOOKSHELF = "inBookshelf"
     const val EXTRA_CHAPTER_CHANGED = "chapterChanged"
@@ -39,6 +40,7 @@ object MainIntent {
     const val EXTRA_RSS_SOURCE_URL = "extra_rss_source_url"
     const val EXTRA_RSS_SORT_URL = "extra_rss_sort_url"
     const val EXTRA_RSS_KEY = "extra_rss_key"
+    const val EXTRA_WEB_SERVICE_LOCAL_NETWORK = "webServiceLocalNetwork"
 
     const val EXTRA_RSS_READ_TITLE = "extra_rss_read_title"
     const val EXTRA_RSS_READ_ORIGIN = "extra_rss_read_origin"
@@ -61,6 +63,9 @@ object MainIntent {
         }
     }
 
+    /**
+     * 磁贴等无 Activity 的入口无法自行申请本地网络权限，转到宿主 Activity 申请并补启 Web 服务。
+     */
     fun createWebServiceLocalNetworkIntent(context: Context): Intent =
         createLauncherIntent(context).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -122,6 +127,13 @@ object MainIntent {
         createLauncherIntent(context).apply {
             putExtra(EXTRA_START_ROUTE, MainRouteConst.ROUTE_BOOK_SOURCE_EDIT)
             putExtra(EXTRA_SOURCE_URL, sourceUrl)
+        }
+
+    /** 段评气泡管理页（系统文件关联导入完气泡包后跳过去看结果）。 */
+    fun createBubbleManageIntent(context: Context): Intent =
+        createLauncherIntent(context).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_START_ROUTE, MainRouteConst.ROUTE_SETTINGS_BUBBLE)
         }
 
     fun createRssSourceManageIntent(context: Context): Intent =
@@ -220,6 +232,22 @@ object MainIntent {
         }
     }
 
+    fun createReadBookMediaControlIntent(context: Context): Intent =
+        createReadBookIntent(context, bookUrl = io.legado.app.model.ReadAloud.bookSession.book?.bookUrl,
+            readAloud = true).apply {
+            // 复用 launcher Activity 并移除其上层的旧 Activity；Nav3 父栈另行重建，
+            // 让阅读页返回时始终落到主页。
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(EXTRA_ROUTE_HOME_AS_PARENT, true)
+        }
+
+    internal fun shouldOpenRouteWithHomeParent(intent: Intent?): Boolean =
+        intent?.getBooleanExtra(EXTRA_ROUTE_HOME_AS_PARENT, false) == true
+
     fun createReadMangaIntent(
         context: Context,
         bookUrl: String? = null,
@@ -231,6 +259,28 @@ object MainIntent {
         bookUrl?.let { putExtra(EXTRA_BOOK_URL, it) }
         putExtra(EXTRA_IN_BOOKSHELF, inBookshelf)
         putExtra(EXTRA_CHAPTER_CHANGED, chapterChanged)
+    }
+
+    fun createAudioPlayIntent(
+        context: Context,
+        bookUrl: String? = null,
+        inBookshelf: Boolean = true,
+    ): Intent = createLauncherIntent(context).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        putExtra(EXTRA_START_ROUTE, MainRouteConst.ROUTE_AUDIO_PLAY)
+        bookUrl?.let { putExtra(EXTRA_BOOK_URL, it) }
+        putExtra(EXTRA_IN_BOOKSHELF, inBookshelf)
+    }
+
+    fun createVideoPlayIntent(
+        context: Context,
+        bookUrl: String? = null,
+        inBookshelf: Boolean = true,
+    ): Intent = createLauncherIntent(context).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        putExtra(EXTRA_START_ROUTE, MainRouteConst.ROUTE_VIDEO_PLAY)
+        bookUrl?.let { putExtra(EXTRA_BOOK_URL, it) }
+        putExtra(EXTRA_IN_BOOKSHELF, inBookshelf)
     }
 
     fun createSearchIntent(

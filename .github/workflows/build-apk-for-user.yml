@@ -7,19 +7,31 @@ on:
         description: '要构建的分支'
         required: true
         default: 'main'
+      product:
+        description: '产品变体：appCore 基础版无本地引擎，appComic 漫画增强版内置本地 OCR/擦除/气泡检测'
+        required: true
+        type: choice
+        options:
+          - appCore
+          - appComic
+        default: appCore
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PRODUCT: ${{ github.event.inputs.product }}
+      PRODUCT_TAG: "${{ github.event.inputs.product == 'appComic' && 'comic' || 'core' }}"
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.branch }}
           fetch-depth: 0
+          submodules: true
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -29,6 +41,9 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare pinned UI forks
+        uses: ./.github/actions/prepare-ui-forks
 
       - name: Clear 18PlusList.txt
         run: |
@@ -42,14 +57,17 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleAppDebug -PenableAbiSplits=false --no-daemon --no-configuration-cache
+          # appCore -> AppCore：Gradle 变体任务名是驼峰形式
+          PRODUCT_CAP=$(echo "$PRODUCT" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
+          # 依赖解析命中 Maven Central 限流（HTTP 429）时自动重试一次；真实编译失败不重试。
+          bash scripts/run-gradle-with-retry.sh ./gradlew assemble${PRODUCT_CAP}Debug -PenableAbiSplits=false --no-daemon --no-configuration-cache
         env:
           COMMIT_NUMBER: ${{ github.run_number }}
           APP_VERSION_NAME: debug-${{ github.run_number }}
 
       - name: Check Build Output
         run: |
-          APK_PATH="$GITHUB_WORKSPACE/app/build/outputs/apk/app/debug"
+          APK_PATH="$GITHUB_WORKSPACE/app/build/outputs/apk/${{ env.PRODUCT }}/debug"
           echo "检查 APK 输出目录: $APK_PATH"
           ls -la "$APK_PATH" || true
           APK_COUNT=$(find "$APK_PATH" -maxdepth 1 -name "*.apk" | wc -l | tr -d ' ')
@@ -60,15 +78,15 @@ jobs:
 
       - name: Rename APK Files
         run: |
-          APK_PATH="$GITHUB_WORKSPACE/app/build/outputs/apk/app/debug"
+          APK_PATH="$GITHUB_WORKSPACE/app/build/outputs/apk/${{ env.PRODUCT }}/debug"
           cd "$APK_PATH"
-          mv -- *.apk "legado-vox-debug-${GITHUB_RUN_NUMBER}-universal.apk"
+          mv -- *.apk "legado-vox-debug-${GITHUB_RUN_NUMBER}-${PRODUCT_TAG}-universal.apk"
           ls -la
 
       - name: Create ZIP Archive
         run: |
-          APK_PATH="$GITHUB_WORKSPACE/app/build/outputs/apk/app/debug"
-          ZIP_NAME="legado-vox-debug-apks-${GITHUB_RUN_NUMBER}.zip"
+          APK_PATH="$GITHUB_WORKSPACE/app/build/outputs/apk/${{ env.PRODUCT }}/debug"
+          ZIP_NAME="legado-vox-debug-apks-${GITHUB_RUN_NUMBER}-${PRODUCT_TAG}.zip"
           cd "$APK_PATH"
           zip "$GITHUB_WORKSPACE/$ZIP_NAME" *.apk
           echo "ZIP 文件已创建: $ZIP_NAME"
@@ -77,11 +95,11 @@ jobs:
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: legado-vox-apks-${{ github.run_number }}
-          path: app/build/outputs/apk/app/debug/*.apk
+          name: legado-vox-apks-${{ env.PRODUCT_TAG }}-${{ github.run_number }}
+          path: app/build/outputs/apk/${{ env.PRODUCT }}/debug/*.apk
 
       - name: Upload ZIP Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: legado-vox-apks-zip-${{ github.run_number }}
+          name: legado-vox-apks-zip-${{ env.PRODUCT_TAG }}-${{ github.run_number }}
           path: legado-vox-debug-apks-*.zip

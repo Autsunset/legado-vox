@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Indication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -21,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -33,8 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -42,6 +45,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.LocalAppUiConfiguration
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.text.AppText
 
@@ -60,10 +64,18 @@ internal enum class SeriesIconButtonStyle {
     Outlined
 }
 
+/**
+ * 系列按钮的公共外壳。
+ *
+ * [onClick] 为 `null` 时只画容器与内容，不安装点击节点、涟漪和 `Role.Button` 语义：
+ * 用于 `AppChoiceDropdown` 一类「入口自己包唯一可点节点」的 trigger 槽，
+ * 避免内外两层可点节点（重复播报、锚点触点被吞）。这类调用方必须把锚点
+ * modifier 透传给内容根节点。
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SeriesButton(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     selected: Boolean = false,
@@ -71,13 +83,15 @@ internal fun SeriesButton(
     size: DpSize? = null,
     enforceMinimumInteractiveSize: Boolean = true,
     clipToShape: Boolean = true,
-    indication: Indication? = ripple(bounded = true),
+    indication: Indication? = LocalIndication.current,
     shape: Shape = IconButtonDefaults.extraSmallRoundShape,
     style: SeriesIconButtonStyle = SeriesIconButtonStyle.Plain,
     contentColor: Color = LegadoTheme.colorScheme.onSurfaceVariant,
     containerColor: Color? = null,
     selectedContainerColor: Color = LegadoTheme.colorScheme.primaryContainer,
     selectedContentColor: Color = LegadoTheme.colorScheme.onPrimaryContainer,
+    selectedBorderColor: Color? = null,
+    onLongClickLabel: String? = null,
     content: @Composable (Color) -> Unit
 ) {
     var lastEnabled by remember { mutableStateOf(enabled) }
@@ -109,7 +123,12 @@ internal fun SeriesButton(
         animationSpec = animSpec,
         label = "SeriesIconContentColor"
     )
-    val border = borderStroke(style, enabled)
+    // 描边只由 style 决定，选中态仅覆盖颜色，因此 Tonal 不会凭空多出描边
+    val border = if (enabled && selected && selectedBorderColor != null) {
+        borderStroke(style, enabled)?.copy(brush = SolidColor(selectedBorderColor))
+    } else {
+        borderStroke(style, enabled)
+    }
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -120,13 +139,20 @@ internal fun SeriesButton(
             .then(if (clipToShape) Modifier.clip(shape) else Modifier)
             .background(containerColor, shape)
             .then(if (border != null) Modifier.border(border, shape) else Modifier)
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = indication,
-                enabled = enabled,
-                role = Role.Button,
-                onLongClick = onLongClick,
-                onClick = onClick
+            .then(
+                if (onClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = indication,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onLongClickLabel = onLongClickLabel,
+                        onLongClick = onLongClick,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
             )
             .semantics {
                 if (selected) {
@@ -235,17 +261,20 @@ internal fun SeriesAnimatedButtonContent(
     spacing: Dp
 ) {
     val hasText = text != null
+    val label = contentDescription?.takeIf { it.isNotBlank() } ?: text
     Row(
-        modifier = Modifier.padding(if (hasText) padding else PaddingValues(0.dp)),
-        horizontalArrangement = Arrangement.spacedBy(
-            if (hasText) spacing else 0.dp,
-            Alignment.CenterHorizontally
-        ),
-        verticalAlignment = Alignment.CenterVertically
+        // The visual label only appears briefly after a click. Keep one stable accessible
+        // name while suppressing duplicate icon/text announcements during the animation.
+        modifier = Modifier
+            .padding(if (hasText) padding else PaddingValues(0.dp))
+            .clearAndSetSemantics {
+                label?.let { this.contentDescription = it }
+            },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         AppIcon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = null,
             tint = contentColor,
             modifier = Modifier.size(iconSize)
         )
@@ -256,7 +285,10 @@ internal fun SeriesAnimatedButtonContent(
                     style = textStyle,
                     color = contentColor,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    // 间距并入动画内容，随文字一起伸缩；Row 级 spacedBy 间距不参与
+                    // 动画，会在文字移除瞬间突变造成顿挫
+                    modifier = Modifier.padding(start = spacing)
                 )
             }
         }
@@ -276,10 +308,16 @@ private fun containerColor(style: SeriesIconButtonStyle): Color {
 
 @Composable
 private fun disabledContainerColor(style: SeriesIconButtonStyle): Color {
+    val config = LocalAppUiConfiguration.current
+    val isEInkTheme = config.isEInkTheme
     return when (style) {
         SeriesIconButtonStyle.Plain -> Color.Transparent
-        SeriesIconButtonStyle.Tonal,
-        SeriesIconButtonStyle.Outlined -> LegadoTheme.colorScheme.outlineVariant
+        SeriesIconButtonStyle.Outlined -> LegadoTheme.colorScheme.surface.copy(alpha = 0f)
+        SeriesIconButtonStyle.Tonal -> if (isEInkTheme) {
+            LegadoTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        } else {
+            LegadoTheme.colorScheme.outlineVariant
+        }
     }
 }
 
@@ -289,11 +327,14 @@ private fun disabledContentColor(contentColor: Color): Color {
 
 @Composable
 private fun borderStroke(style: SeriesIconButtonStyle, enabled: Boolean): BorderStroke? {
+    val config = LocalAppUiConfiguration.current
+    val isEInkTheme = config.isEInkTheme
     return when (style) {
         SeriesIconButtonStyle.Outlined -> if (enabled) {
             BorderStroke(1.dp, LegadoTheme.colorScheme.outlineVariant)
         } else {
-            BorderStroke(1.dp, LegadoTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+            val alpha = if (isEInkTheme) 0.38f else 0.2f
+            BorderStroke(1.dp, LegadoTheme.colorScheme.outlineVariant.copy(alpha = alpha))
         }
 
         SeriesIconButtonStyle.Plain,

@@ -22,12 +22,16 @@ It does **not** register an Android `TextToSpeechService` and does not install o
 
 ## Build
 
-JDK 21 and an Android SDK are required:
+Use JDK 21, Python 3.11+ and Android SDK 37.2. The pinned COUI build also needs JDK 25. Set `ANDROID_HOME` or configure `sdk.dir` in `local.properties`.
 
 ```bash
-./gradlew verifyConfigArchitecture testAppDebugUnitTest assembleAppDebug
-./gradlew assembleAppRelease
+git submodule update --init modules/miuix modules/coui modules/mochi
+python3 scripts/prepare-ui-forks.py
+./gradlew verifyConfigArchitecture testAppCoreDebugUnitTest assembleAppCoreDebug
+./gradlew assembleAppCoreRelease
 ```
+
+Use `AppComic` instead of `AppCore` to include local manga text recognition, erasure and bubble detection. Both products share the same application ID and signing certificate. For reading and audiobooks, choose `core` and the appropriate ABI, or `universal` if unsure.
 
 ## Release signing
 

@@ -8,7 +8,7 @@ import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
-import io.legado.app.domain.gateway.ThemeSettingsGateway
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.config.compatDsBoolean
 import io.legado.app.utils.isNightMode
@@ -28,10 +28,9 @@ object ReadConfig {
     private val cache get() = GlobalContext.get().get<DownloadCacheSettingsGateway>().currentSettings
     private val other get() = GlobalContext.get().get<OtherSettingsGateway>().currentSettings
     private val shell get() = GlobalContext.get().get<AppShellSettingsGateway>().currentSettings
-    private val theme get() = GlobalContext.get().get<ThemeSettingsGateway>().currentSettings
     private val preferences get() = AppConfigStore.preferences
 
-    val isEInkMode get() = theme.appTheme == "4"
+    val isEInkMode get() = AppConfig.isEInkMode
     val isNightTheme: Boolean
         get() = when (shell.themeMode) {
             "1" -> false
@@ -58,6 +57,7 @@ object ReadConfig {
     val progressBarBehavior get() = read.progressBarBehavior
     val showSelectMenuIcon get() = read.showSelectMenuIcon
     val textSelectMenuConfig get() = read.textSelectMenuConfig
+    val lastMarkingStyle get() = read.lastMarkingStyle
     val showReadTitleAddition get() = read.showReadTitleAddition
     val clickActionTL get() = read.clickActionTL
     val clickActionTC get() = read.clickActionTC
@@ -78,6 +78,7 @@ object ReadConfig {
     val bookmarkBadgeSize get() = read.bookmarkBadgeSize
     val sliderVibrator get() = read.sliderVibrator
     val useNewTocSheet get() = read.useNewTocSheet
+    val maxLengthWithNoToc get() = read.maxLengthWithNoToc
     val selectVibrator get() = read.selectVibrator
 
     val speechRatePlay get() = if (aloud.ttsFollowSys) 5 else aloud.ttsSpeechRate
@@ -85,19 +86,27 @@ object ReadConfig {
     val ttsFollowSys get() = aloud.ttsFollowSys
     val ttsSpeechRate get() = aloud.ttsSpeechRate
     val ttsTimer get() = aloud.ttsTimer
+    val finishCurrentChapterAfterTimer get() = aloud.finishCurrentChapterAfterTimer
+    val readAloudTimerMode get() = aloud.timerMode
+    val readAloudTimerChapters get() = aloud.timerChapters
     val ttsParagraphInterval get() = aloud.ttsParagraphInterval
     val ignoreAudioFocus get() = aloud.ignoreAudioFocus
     val pauseReadAloudWhilePhoneCalls get() = aloud.pauseReadAloudWhilePhoneCalls
     val readAloudWakeLock get() = aloud.readAloudWakeLock
     val mediaButtonPerNext get() = aloud.mediaButtonPerNext
-    val readAloudByPage get() = aloud.readAloudByPage
+    val contentSplitMode get() = aloud.contentSplitMode
+    val contentSplitSymbols get() = aloud.contentSplitSymbols
+    val androidMediaControlEnabled get() = aloud.androidMediaControlEnabled
     val systemMediaControlCompatibilityChange get() = aloud.systemMediaControlCompatibilityChange
     val streamReadAloudAudio get() = aloud.streamReadAloudAudio
     val contentSelectSpeakMod get() = aloud.contentSelectSpeakMode
     val audioPreDownloadNum get() = aloud.audioPreDownloadNum
     val audioCacheCleanTime get() = aloud.audioCacheCleanTime * 60 * 1000L
     val speechAnalysisMode get() = aloud.speechAnalysisMode
+    val speechAnalysisReasoningLevel get() = aloud.speechAnalysisReasoningLevel
     val useMultiSpeaker get() = aloud.useMultiSpeaker
+    val multiRoleCast get() = aloud.multiRoleCast
+    val bgmAssign get() = aloud.bgmAssign
     val defaultInterface get() = aloud.defaultInterface
 
     val syncBookProgress get() = backup.syncBookProgress

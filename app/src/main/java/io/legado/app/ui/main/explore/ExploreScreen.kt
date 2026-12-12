@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.explore
 
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -10,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,9 +32,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,23 +60,27 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.domain.usecase.ExploreKindUiUseCase
 import io.legado.app.help.source.getExploreInfoMap
 import io.legado.app.ui.book.search.SearchScope
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.LocalBottomOverlayPadding
 import io.legado.app.ui.theme.LegadoTheme.composeEngine
-import io.legado.app.ui.theme.ThemeResolver
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.widget.components.EmptyMessage
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.card.TextCard
-import io.legado.app.ui.widget.components.divider.PillHeaderDivider
 import io.legado.app.ui.widget.components.explore.ExploreKindMultiTypeItem
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
 import io.legado.app.ui.widget.components.list.ListScaffold
 import io.legado.app.ui.widget.components.list.TopFloatingStickyItem
-import io.legado.app.ui.widget.components.menuItem.MenuItemIcon
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import io.legado.app.ui.widget.components.menu.AppActionMenu
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import io.legado.app.ui.widget.components.progressIndicator.AppContainedLoadingIndicator
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.text.AppText
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
@@ -95,6 +98,7 @@ fun ExploreRouteScreen(
     onOpenLogin: (sourceUrl: String) -> Unit,
     onOpenEdit: (sourceUrl: String) -> Unit,
     onOpenSearch: (scopeRaw: String) -> Unit,
+    embeddedPadding: PaddingValues? = null,
 ) {
     val context = LocalContext.current
     val activity = context as? AppCompatActivity
@@ -135,6 +139,7 @@ fun ExploreRouteScreen(
         state = uiState,
         onIntent = viewModel::onIntent,
         onOpenExploreShow = onOpenExploreShow,
+        embeddedPadding = embeddedPadding,
     )
 }
 
@@ -144,6 +149,7 @@ fun ExploreScreen(
     state: ExploreViewModel.ExploreUiState,
     onIntent: (ExploreIntent) -> Unit,
     onOpenExploreShow: (title: String?, sourceUrl: String, exploreUrl: String?) -> Unit,
+    embeddedPadding: PaddingValues? = null,
 ) {
     val listItems by remember(state.items, state.expandedId, state.exploreKinds) {
         derivedStateOf { buildExploreListItems(state) }
@@ -167,31 +173,9 @@ fun ExploreScreen(
         }
     }
 
-    val composeEngine = ThemeResolver.isMiuixEngine(composeEngine)
+    val isMiuix = composeEngine == ComposeEngine.Miuix
 
-    ListScaffold(
-        title = stringResource(R.string.discovery),
-        state = state,
-        subtitle = state.selectedGroup.ifEmpty { stringResource(R.string.all) },
-        onSearchQueryChange = { onIntent(ExploreIntent.Search(it)) },
-        onSearchToggle = { onIntent(ExploreIntent.ToggleSearch(it)) },
-        searchPlaceholder = stringResource(R.string.search),
-        dropDownMenuContent = { dismiss ->
-            RoundDropdownMenuItem(
-                leadingIcon = { MenuItemIcon(Icons.Default.Group) },
-                text = stringResource(R.string.all),
-                onClick = { onIntent(ExploreIntent.SetGroup("")); dismiss() }
-            )
-            state.groups.forEach { group ->
-                RoundDropdownMenuItem(
-                    leadingIcon = { MenuItemIcon(Icons.AutoMirrored.Outlined.Label) },
-                    text = group,
-                    onClick = { onIntent(ExploreIntent.SetGroup(group)); dismiss() }
-                )
-            }
-        },
-        contentWindowInsets = WindowInsets(0)
-    ) { paddingValues ->
+    val sourceContent: @Composable (PaddingValues) -> Unit = { paddingValues ->
         Box(modifier = Modifier.fillMaxSize()) {
             if (state.items.isEmpty()) {
                 EmptyMessage(
@@ -211,7 +195,7 @@ fun ExploreScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = adaptiveContentPadding(
                     top = paddingValues.calculateTopPadding(),
-                    bottom = 120.dp
+                    bottom = 120.dp.coerceAtLeast(LocalBottomOverlayPadding.current)
                 )
             ) {
                 items(
@@ -234,7 +218,7 @@ fun ExploreScreen(
                             onLogin = { onIntent(ExploreIntent.OpenLogin(item)) },
                             onRefresh = { onIntent(ExploreIntent.RefreshKinds(item)) },
                             onDelete = { sourceToDeleteUrl = item.bookSourceUrl },
-                            isMiuix = composeEngine
+                            isMiuix = isMiuix
                         )
                         }
 
@@ -254,7 +238,7 @@ fun ExploreScreen(
                                             onOpenExploreShow(kind.title, listItem.sourceUrl, url)
                                         },
                                         modifier = Modifier.weight(span.toFloat()),
-                                        isMiuix = composeEngine,
+                                        isMiuix = isMiuix,
                                         displayNameOverride = state.kindDisplayNames[kind.title],
                                         valueOverride = state.kindValues[kind.title],
                                         onValueChange = { value ->
@@ -315,6 +299,50 @@ fun ExploreScreen(
         }
     }
 
+    if (embeddedPadding != null) {
+        sourceContent(embeddedPadding)
+    } else {
+        ListScaffold(
+            title = stringResource(R.string.discovery),
+            state = state,
+            subtitle = state.selectedGroup.ifEmpty { stringResource(R.string.all) },
+            onSearchQueryChange = { onIntent(ExploreIntent.Search(it)) },
+            onSearchToggle = { onIntent(ExploreIntent.ToggleSearch(it)) },
+            searchPlaceholder = stringResource(R.string.search),
+            menuGroups = persistentListOf(
+                AppActionGroup(
+                    id = "explore_groups",
+                    actions = buildList {
+                        add(
+                            AppAction(
+                                "group:",
+                                stringResource(R.string.all),
+                                icon = Icons.Default.Group,
+                            )
+                        )
+                        state.groups.forEach { group ->
+                            add(
+                                AppAction(
+                                    "group:$group",
+                                    group,
+                                    icon = Icons.AutoMirrored.Outlined.Label,
+                                )
+                            )
+                        }
+                    }.toImmutableList(),
+                ),
+            ),
+            onMenuAction = { id ->
+                if (id.startsWith("group:")) {
+                    onIntent(ExploreIntent.SetGroup(id.removePrefix("group:")))
+                }
+            },
+            contentWindowInsets = WindowInsets(0)
+        ) { paddingValues ->
+            sourceContent(paddingValues)
+        }
+    }
+
 
     AppAlertDialog(
         data = sourceToDelete,
@@ -330,6 +358,58 @@ fun ExploreScreen(
     )
 }
 
+
+/** 发现页源长按菜单的稳定 ID：声明与分派共用，避免字面量漂移。 */
+private enum class ExploreSourceMenuAction(val id: String, @StringRes val labelRes: Int) {
+    ToTop("to_top", R.string.to_top),
+    Edit("edit", R.string.edit),
+    Search("search", R.string.search),
+    Login("login", R.string.login),
+    Refresh("refresh", R.string.refresh),
+    Delete("delete", R.string.delete),
+}
+
+@Composable
+private fun exploreSourceMenuGroups(hasLogin: Boolean): ImmutableList<AppActionGroup> {
+    val actions = ExploreSourceMenuAction.entries.mapNotNull { action ->
+        if (action == ExploreSourceMenuAction.Login && !hasLogin) return@mapNotNull null
+        AppAction(
+            id = action.id,
+            label = stringResource(action.labelRes),
+            icon = when (action) {
+                ExploreSourceMenuAction.ToTop -> Icons.Default.VerticalAlignTop
+                ExploreSourceMenuAction.Edit -> Icons.Default.Edit
+                ExploreSourceMenuAction.Search -> Icons.Default.Search
+                ExploreSourceMenuAction.Login -> Icons.AutoMirrored.Filled.Login
+                ExploreSourceMenuAction.Refresh -> Icons.Default.Refresh
+                ExploreSourceMenuAction.Delete -> Icons.Default.Delete
+            },
+            destructive = action == ExploreSourceMenuAction.Delete,
+        )
+    }
+    return persistentListOf(
+        AppActionGroup(id = "explore_source_item", actions = actions.toImmutableList()),
+    )
+}
+
+private fun exploreSourceMenuActionFor(
+    id: String,
+    onTop: () -> Unit,
+    onEdit: () -> Unit,
+    onSearch: () -> Unit,
+    onLogin: () -> Unit,
+    onRefresh: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    when (id) {
+        ExploreSourceMenuAction.ToTop.id -> onTop()
+        ExploreSourceMenuAction.Edit.id -> onEdit()
+        ExploreSourceMenuAction.Search.id -> onSearch()
+        ExploreSourceMenuAction.Login.id -> onLogin()
+        ExploreSourceMenuAction.Refresh.id -> onRefresh()
+        ExploreSourceMenuAction.Delete.id -> onDelete()
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -378,8 +458,9 @@ fun ExploreSourceHeader(
         cornerRadius = 12.dp,
         containerColor = containerColor,
     ) {
-        ListItem(
+        Row(
             modifier = Modifier
+                .fillMaxWidth()
                 .combinedClickable(
                     role = Role.Button,
                     onClickLabel = expandActionLabel,
@@ -388,24 +469,25 @@ fun ExploreSourceHeader(
                     onLongClick = { showMenu = true }
                 )
                 .semantics(mergeDescendants = true) {
-                    contentDescription = item.bookSourceName
-                    role = Role.Button
+                    // 源名已由正文文本随合并语义读出，这里再写描述会读两遍；
+                    // 角色由 combinedClickable 提供。
                     if (loadingKinds) {
                         stateDescription = loadingLabel
                     }
                 }
-                .fillMaxWidth(),
-            colors = ListItemDefaults.colors(
-                containerColor = Color.Transparent
-            ),
-            headlineContent = {
-                AppText(
-                    text = item.bookSourceName,
-                    style = LegadoTheme.typography.titleMedium,
-                    color = contentColor
-                )
-            },
-            trailingContent = {
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppText(
+                text = item.bookSourceName,
+                style = LegadoTheme.typography.titleMedium,
+                color = contentColor,
+                modifier = Modifier.weight(1f),
+            )
+            // 源名不再放进菜单：原生菜单不渲染分组标题文字，条目正文已有源名，
+            // 长按菜单只保留命令项；删除项走 destructive 落色。
+            // 尾部图标与菜单锚点共用这一个 Box，之前为锚点复制了一份图标，会并排画出两个。
+            Box {
                 AnimatedContent(
                     targetState = loadingKinds,
                     label = "LoadingSwitch"
@@ -415,58 +497,29 @@ fun ExploreSourceHeader(
                             modifier = Modifier.size(18.dp)
                         )
                     } else {
-                        Icon(
+                        AppIcon(
                             imageVector = Icons.Default.ChevronRight,
                             contentDescription = null,
                             modifier = Modifier
                                 .rotate(rotation)
                                 .size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = LegadoTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                RoundDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    PillHeaderDivider(title = item.bookSourceName)
-                    RoundDropdownMenuItem(
-                        leadingIcon = { MenuItemIcon(Icons.Default.VerticalAlignTop) },
-                        text = stringResource(R.string.to_top),
-                        onClick = { onTop(); showMenu = false }
-                    )
-                    RoundDropdownMenuItem(
-                        leadingIcon = { MenuItemIcon(Icons.Default.Edit) },
-                        text = stringResource(R.string.edit),
-                        onClick = { onEdit(); showMenu = false }
-                    )
-                    RoundDropdownMenuItem(
-                        leadingIcon = { MenuItemIcon(Icons.Default.Search) },
-                        text = stringResource(R.string.search),
-                        onClick = { onSearch(); showMenu = false }
-                    )
-                    if (item.hasLoginUrl) {
-                        RoundDropdownMenuItem(
-                            leadingIcon = { MenuItemIcon(Icons.AutoMirrored.Filled.Login) },
-                            text = stringResource(R.string.login),
-                            onClick = { onLogin(); showMenu = false }
+                AppActionMenu(
+                    groups = exploreSourceMenuGroups(hasLogin = item.hasLoginUrl),
+                    onAction = { id ->
+                        exploreSourceMenuActionFor(
+                            id, onTop, onEdit, onSearch, onLogin, onRefresh, onDelete,
                         )
-                    }
-                    RoundDropdownMenuItem(
-                        leadingIcon = { MenuItemIcon(Icons.Default.Refresh) },
-                        text = stringResource(R.string.refresh),
-                        onClick = { onRefresh(); showMenu = false }
-                    )
-                    RoundDropdownMenuItem(
-                        leadingIcon = {
-                            MenuItemIcon(
-                                Icons.Default.Delete,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        text = stringResource(R.string.delete),
-                        color = LegadoTheme.colorScheme.error,
-                        onClick = { onDelete(); showMenu = false }
-                    )
-                }
+                    },
+                    modifier = Modifier.matchParentSize(),
+                    embeddedExpanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    trigger = {},
+                )
             }
-        )
+        }
     }
 }

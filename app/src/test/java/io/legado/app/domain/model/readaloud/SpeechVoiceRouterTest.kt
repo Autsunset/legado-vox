@@ -7,29 +7,31 @@ import org.junit.Test
 class SpeechVoiceRouterTest {
 
     @Test
-    fun `missing cue uses the configured cloud voice`() {
-        val default = SpeechEngineRoute(ReadAloudVoice.ENGINE_CLOUD, "mimo-engine", "冰糖")
+    fun `empty playback queue uses selected cloud engine and speaker`() {
         val routed = SpeechVoiceRouter.route(
             cue = null,
-            supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP, ReadAloudVoice.ENGINE_CLOUD),
-            defaultRoute = default,
+            supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP, ReadAloudVoice.ENGINE_SYSTEM, ReadAloudVoice.ENGINE_CLOUD),
+            defaultRoute = SpeechEngineRoute(ReadAloudVoice.ENGINE_CLOUD, "mimo-engine", "冰糖"),
         )
 
-        assertEquals(default.engineType, routed.voice?.engineType)
-        assertEquals(default.engineId, routed.voice?.engineId)
-        assertEquals(default.speakerId, routed.voice?.speakerId)
+        assertEquals(ReadAloudVoice.ENGINE_CLOUD, routed.voice?.engineType)
+        assertEquals("mimo-engine", routed.voice?.engineId)
+        assertEquals("冰糖", routed.voice?.speakerId)
         assertTrue(routed.usedFallback)
     }
 
     @Test
-    fun `missing cue preserves legacy HTTP runtime voice id`() {
+    fun `missing source skips entire voice and chooses executable fallback`() {
+        val missing = voice("missing-source", ReadAloudVoice.ENGINE_HTTP).copy(speakerId = "tone-A")
+        val fallback = voice("existing-source", ReadAloudVoice.ENGINE_HTTP).copy(speakerId = "tone-B")
         val routed = SpeechVoiceRouter.route(
-            cue = null,
+            cue = cue(missing, listOf(fallback)),
             supportedEngineTypes = setOf(ReadAloudVoice.ENGINE_HTTP),
-            defaultRoute = SpeechEngineRoute(ReadAloudVoice.ENGINE_HTTP, "42"),
+            defaultRoute = SpeechEngineRoute(ReadAloudVoice.ENGINE_HTTP, "default"),
+            isExecutable = { it.engineId != missing.engineId },
         )
-
-        assertEquals("runtime-http:42", routed.voice?.id)
+        assertEquals(fallback, routed.voice)
+        assertTrue(routed.usedFallback)
     }
 
     @Test

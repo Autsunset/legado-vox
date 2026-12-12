@@ -23,6 +23,7 @@ internal object ReadBackgroundPreset {
         "羊皮纸4.jpg",
     ).map { fileName ->
         ReadStyleItem(
+            id = "asset:$fileName",
             name = fileName.substringBeforeLast('.'),
             bgType = 1,
             bgValue = fileName,

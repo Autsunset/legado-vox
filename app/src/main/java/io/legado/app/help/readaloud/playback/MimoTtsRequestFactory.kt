@@ -25,6 +25,7 @@ internal object MimoTtsRequestFactory {
         instructions: String,
         options: MimoTtsOptions,
         context: String = "",
+        format: String = "wav",
     ): String {
         val dialect = dialectTag(style, model)
         // Raw neighboring prose can leak into generated audio even with "do not read" prompts.
@@ -39,7 +40,7 @@ internal object MimoTtsRequestFactory {
             .filter { it.isNotBlank() && it != NO_STYLE }
             .joinToString("。")
         val messages = JsonArray()
-        val audio = JsonObject().apply { addProperty("format", "wav") }
+        val audio = JsonObject().apply { addProperty("format", format) }
         if (model == MimoTtsCatalog.MODEL_DESIGN) {
             messages.add(message("user", listOf(voice.trim(), directions)
                 .filter(String::isNotBlank)

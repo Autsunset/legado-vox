@@ -1,55 +1,54 @@
 package io.legado.app.ui.book.read.sheet
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Toc
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CleanHands
+import androidx.compose.material.icons.filled.Comment
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DisplaySettings
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Toc
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.constant.PageAnim
@@ -58,16 +57,22 @@ import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.MoreActionIds
 import io.legado.app.ui.book.read.ReadBookButtonConfigItem
 import io.legado.app.ui.book.read.ReadBookIntent
+import io.legado.app.ui.book.read.ReadBookMenuRoute
 import io.legado.app.ui.book.read.ReadBookSheet
 import io.legado.app.ui.book.read.ReadBookUiState
+import io.legado.app.ui.book.read.isReadMenuActionApplicable
+import io.legado.app.ui.book.read.readMenuActionScopeLabelRes
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.ConfigListEntry
 import io.legado.app.ui.widget.components.ReorderableConfigList
-import io.legado.app.ui.widget.components.icon.AppIcon
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import io.legado.app.ui.widget.components.menu.AppActionMenu
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
-import io.legado.app.ui.widget.components.text.AppText
+import io.legado.app.ui.widget.components.reader.ReaderMenuActionSquare
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 
 private data class MoreActionSpec(
     val id: String,
@@ -151,11 +156,18 @@ private fun MoreActionsPager(
 ) {
     val pages = actions.chunked(8).ifEmpty { listOf(emptyList()) }
     val pagerState = rememberPagerState { pages.size }
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val scrollModifier = if (LegadoTheme.composeEngine == ComposeEngine.Mochi) {
+        Modifier.verticalScroll(rememberScrollState())
+    } else {
+        Modifier
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().then(scrollModifier)) {
         val itemSize = (maxWidth - 56.dp) / 4
         val rowCount = if (actions.size > 4) 2 else 1
         HorizontalPager(
             state = pagerState,
+            // 页数很少，手势频繁停在边界；保留平台 stretch 过冲会在松手后反向回弹。
+            overscrollEffect = null,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(
@@ -198,9 +210,10 @@ private fun ActionSquareHost(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember(action.id) { mutableStateOf(false) }
-    val hasMore = action.id == "change_source" || action.id == "refresh"
+    val hasMore = action.id == "change_source" || action.id == "refresh" ||
+            action.id == "source_custom_button"
     Box(modifier = modifier) {
-        SquareAction(
+        ReaderMenuActionSquare(
             icon = action.icon,
             text = action.label,
             selected = action.selected,
@@ -213,39 +226,91 @@ private fun ActionSquareHost(
             onMoreClick = { expanded = true },
         )
         when (action.id) {
-            "change_source" -> RoundDropdownMenu(
-                expanded = expanded,
+            "source_custom_button" -> AppActionMenu(
+                groups = persistentListOf(
+                    AppActionGroup(
+                        id = ReaderMoreSourceCustomGroup,
+                        actions = persistentListOf(
+                            AppAction(
+                                id = ReaderMoreSourceCustomLong,
+                                label = stringResource(R.string.source_custom_button_long_action),
+                            ),
+                        ),
+                    ),
+                ),
+                onAction = { dispatch(ReadBookIntent.SourceCustomButton(true)) },
+                modifier = Modifier.matchParentSize(),
+                embeddedExpanded = expanded,
                 onDismissRequest = { expanded = false },
-            ) { dismiss ->
-                RoundDropdownMenuItem(
-                    text = stringResource(R.string.change_origin),
-                    onClick = { dismiss(); dispatch(ReadBookIntent.MenuBookChangeSource) },
-                )
-                RoundDropdownMenuItem(
-                    text = stringResource(R.string.chapter_change_source),
-                    onClick = { dismiss(); dispatch(ReadBookIntent.MenuChapterChangeSource) },
-                )
-            }
+                trigger = {},
+            )
 
-            "refresh" -> RoundDropdownMenu(
-                expanded = expanded,
+            "change_source" -> AppActionMenu(
+                groups = persistentListOf(
+                    AppActionGroup(
+                        id = ReaderMoreChangeSourceGroup,
+                        actions = persistentListOf(
+                            AppAction(
+                                id = ReaderMoreChangeBookSource,
+                                label = stringResource(R.string.change_origin),
+                            ),
+                            AppAction(
+                                id = ReaderMoreChangeChapterSource,
+                                label = stringResource(R.string.chapter_change_source),
+                            ),
+                        ),
+                    ),
+                ),
+                onAction = { id ->
+                    when (id) {
+                        ReaderMoreChangeBookSource -> dispatch(ReadBookIntent.MenuBookChangeSource)
+                        ReaderMoreChangeChapterSource ->
+                            dispatch(ReadBookIntent.MenuChapterChangeSource)
+                    }
+                },
+                modifier = Modifier.matchParentSize(),
+                embeddedExpanded = expanded,
                 onDismissRequest = { expanded = false },
-            ) { dismiss ->
-                listOf(
-                    R.string.menu_refresh_dur to ReadBookIntent.MenuRefreshDur,
-                    R.string.menu_refresh_after to ReadBookIntent.MenuRefreshAfter,
-                    R.string.menu_refresh_all to ReadBookIntent.MenuRefreshAll,
-                ).forEach { (label, intent) ->
-                    RoundDropdownMenuItem(
-                        text = stringResource(label),
-                        onClick = { dismiss(); dispatch(intent) },
-                    )
-                }
-            }
+                trigger = {},
+            )
+
+            "refresh" -> AppActionMenu(
+                groups = persistentListOf(
+                    AppActionGroup(
+                        id = ReaderMoreRefreshGroup,
+                        actions = persistentListOf(
+                            AppAction(
+                                id = ReaderMoreRefreshDur,
+                                label = stringResource(R.string.menu_refresh_dur),
+                            ),
+                            AppAction(
+                                id = ReaderMoreRefreshAfter,
+                                label = stringResource(R.string.menu_refresh_after),
+                            ),
+                            AppAction(
+                                id = ReaderMoreRefreshAll,
+                                label = stringResource(R.string.menu_refresh_all),
+                            ),
+                        ),
+                    ),
+                ),
+                onAction = { id ->
+                    when (id) {
+                        ReaderMoreRefreshDur -> dispatch(ReadBookIntent.MenuRefreshDur)
+                        ReaderMoreRefreshAfter -> dispatch(ReadBookIntent.MenuRefreshAfter)
+                        ReaderMoreRefreshAll -> dispatch(ReadBookIntent.MenuRefreshAll)
+                    }
+                },
+                modifier = Modifier.matchParentSize(),
+                embeddedExpanded = expanded,
+                onDismissRequest = { expanded = false },
+                trigger = {},
+            )
 
             "image_style" -> ImageStyleDropdown(
                 expanded = expanded,
                 currentStyle = state.book?.getImageStyle() ?: Book.imgStyleDefault,
+                modifier = Modifier.matchParentSize(),
                 onDismissRequest = { expanded = false },
                 onIntent = onIntent,
             )
@@ -253,75 +318,10 @@ private fun ActionSquareHost(
             "page_anim" -> PageAnimDropdown(
                 expanded = expanded,
                 currentPageAnim = state.book?.getPageAnim() ?: -1,
+                modifier = Modifier.matchParentSize(),
                 onDismissRequest = { expanded = false },
                 onIntent = onIntent,
             )
-        }
-    }
-}
-
-@Composable
-private fun SquareAction(
-    icon: ImageVector,
-    text: String,
-    selected: Boolean,
-    hasMore: Boolean,
-    onClick: () -> Unit,
-    onMoreClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (selected) LegadoTheme.colorScheme.secondaryContainer
-                else LegadoTheme.colorScheme.surfaceContainerLow
-            ),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clickable(onClick = onClick),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            AppIcon(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
-            )
-
-            val space = if (hasMore) 6.dp else 8.dp
-            Spacer(
-                modifier = Modifier.height(space)
-            )
-
-            AppText(
-                text = text,
-                style = LegadoTheme.typography.labelSmall,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-        if (hasMore) {
-            HorizontalDivider(color = LegadoTheme.colorScheme.surfaceContainer)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(16.dp)
-                    .clickable(onClick = onMoreClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ExpandMore,
-                    contentDescription = stringResource(R.string.more_actions),
-                    modifier = Modifier.size(12.dp),
-                )
-            }
         }
     }
 }
@@ -333,10 +333,17 @@ private fun MoreActionsConfigContent(
     onCancel: () -> Unit,
     onSave: (List<ReadBookButtonConfigItem>) -> Unit,
 ) {
+    val context = LocalContext.current
     val meta = specs.associateBy { it.id }
     val entries = items.mapNotNull { item ->
         meta[item.id]?.let { spec ->
-            ConfigListEntry(item.id, item.enabled, spec.icon, spec.label)
+            ConfigListEntry(
+                id = item.id,
+                enabled = item.enabled,
+                icon = spec.icon,
+                label = spec.label,
+                subtitle = readMenuActionScopeLabelRes(item.id)?.let(context::getString),
+            )
         }
     }
 
@@ -356,23 +363,61 @@ private fun moreActionSpecs(
     onIntent: (ReadBookIntent) -> Unit,
     dispatch: (ReadBookIntent) -> Unit,
 ): List<MoreActionSpec> = listOf(
+    // 换源/刷新/下载/目录规则/编码这类的适用条件统一走按钮注册表，
+    // 免得同一本书在这里能看见、在底栏却被过滤掉（反之亦然）。
+    MoreActionSpec(
+        "source_custom_button", stringResource(R.string.custom_button), Icons.Default.Extension,
+        applicable = isReadMenuActionApplicable("source_custom_button", state),
+        onClick = { dispatch(ReadBookIntent.SourceCustomButton(false)) },
+    ),
+    // 书源四项：顶栏那行在开胶囊或「精简顶部按钮」时不可达，这里作为兜底入口
+    MoreActionSpec(
+        "source_login", stringResource(R.string.login), Icons.AutoMirrored.Filled.Login,
+        applicable = isReadMenuActionApplicable("source_login", state),
+        onClick = { dispatch(ReadBookIntent.ShowLogin) },
+    ),
+    MoreActionSpec(
+        "source_pay", stringResource(R.string.chapter_pay), Icons.Default.Payment,
+        applicable = isReadMenuActionApplicable("source_pay", state),
+        onClick = { dispatch(ReadBookIntent.PayAction) },
+    ),
+    MoreActionSpec(
+        "edit_source", stringResource(R.string.edit_source), Icons.Default.Edit,
+        applicable = isReadMenuActionApplicable("edit_source", state),
+        onClick = { dispatch(ReadBookIntent.OpenSourceEdit) },
+    ),
+    MoreActionSpec(
+        "disable_source", stringResource(R.string.disable_source), Icons.Default.Block,
+        applicable = isReadMenuActionApplicable("disable_source", state),
+        onClick = { dispatch(ReadBookIntent.DisableSource) },
+    ),
     MoreActionSpec(
         "change_source", stringResource(R.string.change_origin), Icons.Default.SwapHoriz,
-        applicable = !state.isLocalBook, onClick = { dispatch(ReadBookIntent.MenuChangeSource) }),
+        applicable = isReadMenuActionApplicable("change_source", state),
+        onClick = { dispatch(ReadBookIntent.MenuChangeSource) }),
     MoreActionSpec(
         "refresh", stringResource(R.string.menu_refresh), Icons.Default.Refresh,
-        applicable = !state.isLocalBook, onClick = { dispatch(ReadBookIntent.MenuRefreshDur) }),
+        applicable = isReadMenuActionApplicable("refresh", state),
+        onClick = { dispatch(ReadBookIntent.MenuRefreshDur) }),
     MoreActionSpec(
         "download", stringResource(R.string.offline_cache), Icons.Default.CloudDownload,
-        applicable = !state.isLocalBook,
+        applicable = isReadMenuActionApplicable("download", state),
         onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.Download)) }),
     MoreActionSpec(
-        "toc_rule", stringResource(R.string.txt_toc_rule), Icons.Default.Toc,
-        applicable = state.isLocalTxt, onClick = { dispatch(ReadBookIntent.MenuTocRegex) }),
+        "audio_download",
+        stringResource(R.string.read_aloud_audio_download_entry), Icons.Default.Download,
+        onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.AudioDownload)) }),
+    MoreActionSpec(
+        "toc_rule", stringResource(R.string.txt_toc_rule), Icons.AutoMirrored.Filled.Toc,
+        applicable = isReadMenuActionApplicable("toc_rule", state),
+        onClick = { dispatch(ReadBookIntent.MenuTocRegex) }),
     MoreActionSpec(
         "charset", stringResource(R.string.set_charset), Icons.Default.Translate,
-        applicable = state.isLocalBook,
+        applicable = isReadMenuActionApplicable("charset", state),
         onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.Charset)) }),
+    MoreActionSpec(
+        "ai_chat", stringResource(R.string.ai_chat), Icons.AutoMirrored.Filled.Chat,
+        onClick = { dispatch(ReadBookIntent.OpenAiChat) }),
     MoreActionSpec(
         "edit_content", stringResource(R.string.edit_content), Icons.Default.Edit,
         onClick = { dispatch(ReadBookIntent.OpenContentEdit) }),
@@ -392,10 +437,13 @@ private fun moreActionSpecs(
         "highlight_rule", stringResource(R.string.highlight_rule_config), Icons.Default.Tune,
         onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.HighlightRuleConfig)) }),
     MoreActionSpec(
+        "read_style", stringResource(R.string.read_config), Icons.Default.DisplaySettings,
+        onClick = { dispatch(ReadBookIntent.OpenReadMenuRoute(ReadBookMenuRoute.ReadStyle)) }),
+    MoreActionSpec(
         "reverse_content", stringResource(R.string.reverse_content), Icons.Default.SwapVert,
         onClick = { dispatch(ReadBookIntent.MenuReverseContent) }),
     MoreActionSpec(
-        "re_segment", stringResource(R.string.re_segment), Icons.Default.Toc,
+        "re_segment", stringResource(R.string.re_segment), Icons.AutoMirrored.Filled.Toc,
         selected = state.reSegment, onClick = { onIntent(ReadBookIntent.MenuReSegment) }),
     MoreActionSpec(
         "del_ruby", stringResource(R.string.del_ruby_tag), Icons.Default.CleanHands,
@@ -416,12 +464,15 @@ private fun moreActionSpecs(
         onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.SimulatedReading)) }),
     MoreActionSpec(
         "get_progress", stringResource(R.string.get_book_progress), Icons.Default.Sync,
-        applicable = state.isReadingProgressSyncConfigured,
+        applicable = state.inBookshelf && state.isReadingProgressSyncConfigured,
         onClick = { dispatch(ReadBookIntent.MenuGetProgress) }),
     MoreActionSpec(
         "cover_progress", stringResource(R.string.cover_book_progress), Icons.Default.Sync,
-        applicable = state.isReadingProgressSyncConfigured,
+        applicable = state.inBookshelf && state.isReadingProgressSyncConfigured,
         onClick = { dispatch(ReadBookIntent.MenuCoverProgress) }),
+    MoreActionSpec(
+        "bubble_style", stringResource(R.string.bubble_config), Icons.Default.Comment,
+        onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.BubbleStyle)) }),
     MoreActionSpec(
         "bottom_button_config", stringResource(R.string.config_btn), Icons.Default.Settings,
         onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.ToolButtonConfig)) }),
@@ -430,33 +481,64 @@ private fun moreActionSpecs(
         onClick = { onIntent(ReadBookIntent.ShowSheet(ReadBookSheet.AppLog)) }),
 )
 
+// 动作格菜单的稳定 ID：文案与顺序可变，ID 只由语义决定。
+private const val ReaderMoreSourceCustomGroup = "reader_more_source_custom"
+private const val ReaderMoreSourceCustomLong = "reader_more_source_custom_long"
+private const val ReaderMoreChangeSourceGroup = "reader_more_change_source"
+private const val ReaderMoreChangeBookSource = "reader_more_change_book_source"
+private const val ReaderMoreChangeChapterSource = "reader_more_change_chapter_source"
+private const val ReaderMoreRefreshGroup = "reader_more_refresh"
+private const val ReaderMoreRefreshDur = "reader_more_refresh_dur"
+private const val ReaderMoreRefreshAfter = "reader_more_refresh_after"
+private const val ReaderMoreRefreshAll = "reader_more_refresh_all"
+private const val ReaderMoreImageStyleGroup = "reader_more_image_style"
+private const val ReaderMoreImageStyleIdPrefix = "reader_more_image_style:"
+private const val ReaderMorePageAnimGroup = "reader_more_page_anim"
+private const val ReaderMorePageAnimIdPrefix = "reader_more_page_anim:"
+
 @Composable
 private fun ImageStyleDropdown(
     expanded: Boolean,
     currentStyle: String,
+    modifier: Modifier = Modifier,
     onDismissRequest: () -> Unit,
     onIntent: (ReadBookIntent) -> Unit,
 ) {
-    RoundDropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest) { dismiss ->
-        listOf(
-            R.string.btn_default_s to Book.imgStyleDefault,
-            R.string.image_style_full to Book.imgStyleFull,
-            R.string.image_style_text to Book.imgStyleText,
-            R.string.image_style_single to Book.imgStyleSingle,
-        ).forEach { (label, style) ->
-            RoundDropdownMenuItem(
-                text = stringResource(label),
-                isSelected = currentStyle == style,
-                onClick = { dismiss(); onIntent(ReadBookIntent.MenuImageStyle(style)) },
-            )
-        }
-    }
+    val options = listOf(
+        R.string.btn_default_s to Book.imgStyleDefault,
+        R.string.image_style_full to Book.imgStyleFull,
+        R.string.image_style_text to Book.imgStyleText,
+        R.string.image_style_single to Book.imgStyleSingle,
+    )
+    AppActionMenu(
+        groups = persistentListOf(
+            AppActionGroup(
+                id = ReaderMoreImageStyleGroup,
+                actions = options.map { (label, style) ->
+                    AppAction(
+                        id = "$ReaderMoreImageStyleIdPrefix$style",
+                        label = stringResource(label),
+                        selected = currentStyle == style,
+                    )
+                }.toImmutableList(),
+            ),
+        ),
+        onAction = { id ->
+            options.firstOrNull { (_, style) -> style == id.removePrefix(ReaderMoreImageStyleIdPrefix) }
+                ?.let { (_, style) -> onIntent(ReadBookIntent.MenuImageStyle(style)) }
+        },
+        modifier = modifier,
+        embeddedExpanded = expanded,
+        onDismissRequest = onDismissRequest,
+        trigger = {},
+    )
 }
 
 @Composable
 private fun PageAnimDropdown(
     expanded: Boolean,
     currentPageAnim: Int,
+    modifier: Modifier = Modifier,
     onDismissRequest: () -> Unit,
     onIntent: (ReadBookIntent) -> Unit,
 ) {
@@ -465,21 +547,38 @@ private fun PageAnimDropdown(
         R.string.page_anim_cover to PageAnim.coverPageAnim,
         R.string.page_anim_slide to PageAnim.slidePageAnim,
         R.string.page_anim_simulation to PageAnim.simulationPageAnim,
+        R.string.page_anim_ios_curl to PageAnim.iosCurlPageAnim,
+        R.string.page_anim_google_curl to PageAnim.googleCurlPageAnim,
+        R.string.page_anim_parallax to PageAnim.parallaxPageAnim,
         R.string.page_anim_scroll to PageAnim.scrollPageAnim,
         R.string.page_anim_fade to PageAnim.fadePageAnim,
         R.string.page_anim_none to PageAnim.noAnim,
     )
-    RoundDropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest) { dismiss ->
-        pageAnimOptions.forEach { (label, value) ->
-            RoundDropdownMenuItem(
-                text = stringResource(label),
-                isSelected = currentPageAnim == value,
-                onClick = {
+    AppActionMenu(
+        groups = persistentListOf(
+            AppActionGroup(
+                id = ReaderMorePageAnimGroup,
+                actions = pageAnimOptions.map { (label, value) ->
+                    AppAction(
+                        id = "$ReaderMorePageAnimIdPrefix$value",
+                        label = stringResource(label),
+                        selected = currentPageAnim == value,
+                    )
+                }.toImmutableList(),
+            ),
+        ),
+        onAction = { id ->
+            id.removePrefix(ReaderMorePageAnimIdPrefix).toIntOrNull()
+                ?.takeIf { value -> pageAnimOptions.any { (_, option) -> option == value } }
+                ?.let { value ->
+                    // 先写回书籍再通知页面：顺序与旧菜单一致，页面据此重建渲染器。
                     ReadBook.book?.setPageAnim(value)
-                    dismiss()
                     onIntent(ReadBookIntent.PageAnimChanged)
-                },
-            )
-        }
-    }
+                }
+        },
+        modifier = modifier,
+        embeddedExpanded = expanded,
+        onDismissRequest = onDismissRequest,
+        trigger = {},
+    )
 }

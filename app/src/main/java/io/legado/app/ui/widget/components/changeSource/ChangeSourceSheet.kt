@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,7 +41,10 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
+import io.legado.app.domain.model.BookshelfConflict
 import io.legado.app.domain.usecase.ChangeSourceMigrationOptions
+import io.legado.app.domain.usecase.copyMigratableFieldsTo
+import io.legado.app.help.book.isNotShelf
 import io.legado.app.ui.book.changesource.ChangeBookSourceComposeViewModel
 import io.legado.app.ui.book.changesource.ChangeBookSourceEffect
 import io.legado.app.ui.book.changesource.ChangeSourceMigrationOptionsSheet
@@ -53,26 +55,35 @@ import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.EmptyMessage
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.button.series.MediumPlainButton
-import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.card.SelectionItemCard
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
+import io.legado.app.ui.widget.components.conflict.BookshelfConflictSheet
 import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetAction
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetMenuAction
 import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressIndicator
 import io.legado.app.ui.widget.components.progressIndicator.AppLinearProgressIndicator
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.utils.toastOnUi
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.collectLatest
 import org.koin.androidx.compose.koinViewModel
 
 @Stable
 private data class PendingShelfConflict(
-    val existingBook: Book,
+    val conflict: BookshelfConflict,
     val source: BookSource,
     val newBook: Book,
     val toc: List<BookChapter>,
 )
 
+/**
+ * 换源 Sheet。
+ *
+ * @param oldBook 要换源的书。**调用方必须如实带上「未上架」标记**（[io.legado.app.constant.BookType.notShelf]）：
+ *   未上架的书换源不存在「新增还是替换」的歧义，本组件据此跳过该询问。
+ *   详情页这类从书源解析出来的 Book 不带该标记，需要由调用方按自己的在架状态补上。
+ */
 @Composable
 fun ChangeSourceSheet(
     show: Boolean,
@@ -91,6 +102,9 @@ fun ChangeSourceSheet(
         List<BookChapter>,
         ChangeSourceMigrationOptions,
     ) -> Unit)? = null,
+    onEditSource: ((String) -> Unit)? = null,
+    editedSourceUrl: String? = null,
+    onSourceEditHandled: (String) -> Unit = {},
     viewModel: ChangeBookSourceComposeViewModel = koinViewModel(key = "source-${oldBook.bookUrl}"),
 ) {
     val context = LocalContext.current
@@ -113,9 +127,10 @@ fun ChangeSourceSheet(
     var shelfConflict by remember { mutableStateOf<PendingShelfConflict?>(null) }
     var showMigrationOptions by remember { mutableStateOf(false) }
     var loadingAction by remember { mutableStateOf(false) }
-    var showOptionsMenu by rememberSaveable { mutableStateOf(false) }
     var showFilterSheet by rememberSaveable { mutableStateOf(false) }
     val bookAddedToShelfText = stringResource(R.string.book_added_to_shelf)
+    // 不在书架的书换源，只是给这本还没上架的书换个源，不存在「新增还是替换」的歧义，直接替换即可。
+    val canAddAsNew = allowAddAsNew && !oldBook.isNotShelf
 
     val editSourceResult =
         rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
@@ -124,7 +139,18 @@ fun ChangeSourceSheet(
     }
 
     LaunchedEffect(oldBook.bookUrl, fromReadBookActivity) {
-        viewModel.initData(oldBook.name, oldBook.author, oldBook, fromReadBookActivity)
+        // A returned editor result targets the retained search session. Reinitializing it here
+        // would race the single-source retry with an asynchronous database reload.
+        if (editedSourceUrl == null) {
+            viewModel.initData(oldBook.name, oldBook.author, oldBook, fromReadBookActivity)
+        }
+    }
+
+    LaunchedEffect(editedSourceUrl) {
+        editedSourceUrl?.let {
+            viewModel.startSearch(it)
+            onSourceEditHandled(it)
+        }
     }
 
     LaunchedEffect(viewModel) {
@@ -181,14 +207,14 @@ fun ChangeSourceSheet(
                         onDismissRequest()
                     }
                 } else if (onReplaceConflict != null) {
-                    viewModel.findShelfConflict(book) { existingBook ->
+                    viewModel.findShelfConflict(book) { conflict ->
                         loadingAction = false
-                        if (existingBook == null) {
+                        if (conflict == null) {
                             onAddAsNew(book, toc)
                             context.toastOnUi(bookAddedToShelfText)
                         } else {
                             shelfConflict = PendingShelfConflict(
-                                existingBook = existingBook,
+                                conflict = conflict,
                                 source = source,
                                 newBook = book,
                                 toc = toc,
@@ -214,85 +240,67 @@ fun ChangeSourceSheet(
     AppModalBottomSheet(
         show = show,
         onDismissRequest = onDismissRequest,
-        title = stringResource(R.string.book_source),
-        startAction = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box {
-                    MediumTonalButton(
-                        onClick = { showOptionsMenu = true },
+        title = stringResource(R.string.change_origin),
+        startSheetActions = persistentListOf(
+            SheetAction(
                 icon = Icons.Default.MoreVert,
-                contentDescription = stringResource(R.string.more_menu)
-                    )
-                    RoundDropdownMenu(
-                        expanded = showOptionsMenu,
-                        onDismissRequest = { showOptionsMenu = false }
-                    ) { dismiss ->
-                        RoundDropdownMenuItem(
-                            text = "校验作者",
-                            isSelected = checkAuthor,
-                            onClick = {
-                                viewModel.onCheckAuthorChange(!checkAuthor)
-                                dismiss()
-                            }
-                        )
-                        RoundDropdownMenuItem(
-                            text = "加载详情",
-                            isSelected = loadInfo,
-                            onClick = {
-                                viewModel.onLoadInfoChange(!loadInfo)
-                                dismiss()
-                            }
-                        )
-                        RoundDropdownMenuItem(
-                            text = "加载目录",
-                            isSelected = loadToc,
-                            onClick = {
-                                viewModel.onLoadTocChange(!loadToc)
-                                dismiss()
-                            }
-                        )
-                        RoundDropdownMenuItem(
-                            text = "显示更多信息",
-                            isSelected = loadWordCount,
-                            onClick = {
-                                viewModel.onLoadWordCountChange(!loadWordCount)
-                                dismiss()
-                            }
-                        )
-                        RoundDropdownMenuItem(
-                            text = stringResource(R.string.book_source_manage),
-                            onClick = {
-                                context.startActivity(
-                                    MainActivity.createBookSourceManageIntent(
-                                        context
-                                    )
-                                )
-                                dismiss()
-                            }
-                        )
-                    }
-                }
-                MediumTonalButton(
-                    onClick = { showMigrationOptions = true },
-                    icon = Icons.Outlined.Settings,
-                    contentDescription = stringResource(R.string.setting)
-                )
-            }
-        },
-        endAction = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MediumTonalButton(
-                    onClick = { viewModel.startOrStopSearch() },
-                    icon = if (isSearching) Icons.Default.PauseCircleOutline else Icons.Default.Refresh,
-                    contentDescription = stringResource(if (isSearching) R.string.pause else R.string.refresh),
-                )
-                MediumTonalButton(
-                    onClick = { showFilterSheet = true },
-                    icon = Icons.Default.FilterList,
-                    contentDescription = stringResource(R.string.screen)
-                )
-            }
-        }
+                contentDescription = stringResource(R.string.more_menu),
+                menu = persistentListOf(
+                    SheetMenuAction(
+                        id = "check_author",
+                        label = "校验作者",
+                        checked = checkAuthor,
+                        onClick = { viewModel.onCheckAuthorChange(!checkAuthor) },
+                    ),
+                    SheetMenuAction(
+                        id = "load_info",
+                        label = "加载详情",
+                        checked = loadInfo,
+                        onClick = { viewModel.onLoadInfoChange(!loadInfo) },
+                    ),
+                    SheetMenuAction(
+                        id = "load_toc",
+                        label = "加载目录",
+                        checked = loadToc,
+                        onClick = { viewModel.onLoadTocChange(!loadToc) },
+                    ),
+                    SheetMenuAction(
+                        id = "load_word_count",
+                        label = "显示更多信息",
+                        checked = loadWordCount,
+                        onClick = { viewModel.onLoadWordCountChange(!loadWordCount) },
+                    ),
+                    SheetMenuAction(
+                        id = "open_source_manage",
+                        label = stringResource(R.string.book_source_manage),
+                        onClick = {
+                            context.startActivity(
+                                MainActivity.createBookSourceManageIntent(context)
+                            )
+                        },
+                    ),
+                ),
+            ),
+            SheetAction(
+                onClick = { showMigrationOptions = true },
+                icon = Icons.Outlined.Settings,
+                contentDescription = stringResource(R.string.setting),
+            ),
+        ),
+        endSheetActions = persistentListOf(
+            SheetAction(
+                onClick = { viewModel.startOrStopSearch() },
+                icon = if (isSearching) Icons.Default.PauseCircleOutline else Icons.Default.Refresh,
+                contentDescription = stringResource(
+                    if (isSearching) R.string.pause else R.string.refresh
+                ),
+            ),
+            SheetAction(
+                onClick = { showFilterSheet = true },
+                icon = Icons.Default.FilterList,
+                contentDescription = stringResource(R.string.screen),
+            ),
+        ),
     ) {
         AppTextField(
             value = searchQuery,
@@ -373,7 +381,7 @@ fun ChangeSourceSheet(
                             if (item.bookUrl != oldBook.bookUrl) {
                                 if (!item.sameBookTypeLocal(oldBook.type)) {
                                     mismatchBook = item
-                                } else if (allowAddAsNew) {
+                                } else if (canAddAsNew) {
                                     actionBook = item
                                 } else {
                                     performAction(item, true)
@@ -399,12 +407,16 @@ fun ChangeSourceSheet(
                                 text = stringResource(R.string.edit),
                                 onClick = {
                                     onDismiss()
-                                    editSourceResult.launch(
-                                        MainActivity.createBookSourceEditIntent(
-                                            context,
-                                            item.origin
+                                    if (onEditSource != null) {
+                                        onEditSource(item.origin)
+                                    } else {
+                                        editSourceResult.launch(
+                                            MainActivity.createBookSourceEditIntent(
+                                                context,
+                                                item.origin
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             )
                             RoundDropdownMenuItem(
@@ -448,7 +460,7 @@ fun ChangeSourceSheet(
         confirmText = stringResource(android.R.string.ok),
         onConfirm = { searchBook ->
             mismatchBook = null
-            if (allowAddAsNew) {
+            if (canAddAsNew) {
                 actionBook = searchBook
             } else {
                 performAction(searchBook, true)
@@ -457,7 +469,7 @@ fun ChangeSourceSheet(
         dismissText = stringResource(android.R.string.cancel),
         onDismiss = { mismatchBook = null }
     )
-    if (allowAddAsNew) {
+    if (canAddAsNew) {
         AppAlertDialog(
             data = actionBook,
             onDismissRequest = { actionBook = null },
@@ -468,74 +480,52 @@ fun ChangeSourceSheet(
             onConfirm = { performAction(it, true) }
         )
     }
-    AppAlertDialog(
-        data = shelfConflict,
+    BookshelfConflictSheet(
+        conflict = shelfConflict?.conflict,
         onDismissRequest = { shelfConflict = null },
-        title = stringResource(R.string.bookshelf_book_conflict_title),
-        text = stringResource(R.string.bookshelf_book_conflict_message),
-        confirmText = stringResource(R.string.replace_current_book),
-        onConfirm = { conflict ->
+        onOpenExistingBook = { summary ->
+            // 先收起冲突 Sheet 再跳转，否则返回本页时它会重新显示并吃掉一次返回键。
             shelfConflict = null
-            onReplaceConflict?.invoke(
-                conflict.existingBook,
-                conflict.source,
-                conflict.newBook,
-                conflict.toc,
-                settings.migrationOptions(),
+            context.startActivity(
+                MainActivity.createBookInfoIntent(
+                    context = context,
+                    name = summary.name,
+                    author = summary.author,
+                    bookUrl = summary.bookUrl,
+                    origin = summary.origin,
+                    coverPath = summary.displayCover,
+                )
             )
-            onDismissRequest()
         },
-        dismissText = stringResource(R.string.add_as_new_book),
-        onDismiss = {
-            shelfConflict?.let { conflict ->
-                onAddAsNew(conflict.newBook, conflict.toc)
-                context.toastOnUi(bookAddedToShelfText)
-            }
+        onCoexist = { existingBookUrl, options ->
+            val pending = shelfConflict
             shelfConflict = null
-        },
-        content = { conflict ->
-            val existingSource = conflict.existingBook.originName.ifBlank {
-                conflict.existingBook.origin
+            if (pending != null) {
+                // 共存也必须兑现 Sheet 上勾选的数据项，否则同一个交互在换源入口与其它入口
+                // 语义不一致。这里只按选项把已有作品的字段复制到新书，不碰阅读记录。
+                viewModel.loadShelfBook(existingBookUrl) { existingBook ->
+                    existingBook?.copyMigratableFieldsTo(pending.newBook, options)
+                    onAddAsNew(pending.newBook, pending.toc)
+                    context.toastOnUi(bookAddedToShelfText)
+                }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AppText(
-                    text = "${stringResource(R.string.book_name)}：${conflict.existingBook.name}",
-                    style = LegadoTheme.typography.bodyMedium,
-                )
-                AppText(
-                    text = "${stringResource(R.string.author)}：${conflict.existingBook.author}",
-                    style = LegadoTheme.typography.bodyMedium,
-                )
-                AppText(
-                    text = stringResource(R.string.existing_book_source, existingSource),
-                    style = LegadoTheme.typography.bodyMedium,
-                )
-                AppText(
-                    text = stringResource(
-                        R.string.all_chapter_num,
-                        conflict.existingBook.totalChapterNum,
-                    ),
-                    style = LegadoTheme.typography.bodyMedium,
-                )
-                AppText(
-                    text = stringResource(
-                        R.string.latest_chapter_info,
-                        conflict.existingBook.latestChapterTitle
-                            ?.takeIf { it.isNotBlank() }
-                            ?: stringResource(R.string.no_last_chapter),
-                    ),
-                    style = LegadoTheme.typography.bodyMedium,
-                )
-                AppText(
-                    text = stringResource(
-                        R.string.new_book_source,
-                        conflict.source.bookSourceName.ifBlank {
-                            conflict.source.bookSourceUrl
-                        },
-                    ),
-                    style = LegadoTheme.typography.bodyMedium,
-                    color = LegadoTheme.colorScheme.primary,
-                )
+        },
+        onMigrate = { existingBookUrl, options ->
+            val pending = shelfConflict
+            shelfConflict = null
+            if (pending != null) {
+                viewModel.loadShelfBook(existingBookUrl) { oldBook ->
+                    if (oldBook != null) {
+                        onReplaceConflict?.invoke(
+                            oldBook,
+                            pending.source,
+                            pending.newBook,
+                            pending.toc,
+                            options,
+                        )
+                    }
+                    onDismissRequest()
+                }
             }
         },
     )

@@ -1,8 +1,9 @@
 package io.legado.app.help.readaloud.playback
 
 import io.legado.app.domain.gateway.CloudTtsEngineGateway
-import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
+import io.legado.app.domain.model.readaloud.CloudTtsAudio
 import io.legado.app.domain.model.readaloud.CloudTtsEngine
+import io.legado.app.domain.model.readaloud.CloudTtsSynthesisRequest
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceConfig
 import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
@@ -11,6 +12,8 @@ import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.utils.GSON
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -20,8 +23,6 @@ class CloudTtsAudioSynthesizer internal constructor(
     private val registry: CloudTtsProviderRegistry,
 ) {
     constructor(engineGateway: CloudTtsEngineGateway) : this(engineGateway, CloudTtsProviderRegistry())
-
-    private val mimoThrottle = CloudTtsRequestThrottle()
 
     suspend fun fetchVoices(engineId: String): List<CloudTtsVoiceDescriptor> =
         withContext(Dispatchers.IO) {
@@ -33,6 +34,22 @@ class CloudTtsAudioSynthesizer internal constructor(
     suspend fun fetchVoices(engine: CloudTtsEngine): List<CloudTtsVoiceDescriptor> =
         withContext(Dispatchers.IO) {
             registry.get(engine.provider).fetchVoices(engine)
+        }
+
+    suspend fun searchVoices(
+        engine: CloudTtsEngine,
+        query: String,
+    ): List<CloudTtsVoiceDescriptor> =
+        withContext(Dispatchers.IO) {
+            registry.get(engine.provider).searchVoices(engine, query)
+        }
+
+    internal suspend fun resolveCustomVoices(
+        engine: CloudTtsEngine,
+        entries: List<BreezeCustomVoiceEntry>,
+    ): List<CloudTtsVoiceDescriptor> =
+        withContext(Dispatchers.IO) {
+            registry.get(engine.provider).resolveCustomVoices(engine, entries)
         }
 
     suspend fun synthesize(
@@ -110,18 +127,7 @@ class CloudTtsAudioSynthesizer internal constructor(
         request: CloudTtsSynthesisRequest,
         output: File,
     ): Boolean {
-        val audio = if (engine.provider == CloudTtsProviderType.Mimo) {
-            val options = MimoTtsOptionsCodec.decode(engine.optionsJson)
-            CloudTtsRetryPolicy.withRetry(
-                retryCount = options.retryCount,
-                baseDelayMs = options.retryBaseDelayMs,
-                beforeAttempt = { mimoThrottle.waitTurn(engine.id, options.requestIntervalMs) },
-            ) {
-                registry.get(engine.provider).synthesize(engine, request)
-            }
-        } else {
-            registry.get(engine.provider).synthesize(engine, request)
-        }
+        val audio = synthesizeWithProvider(engine, request)
         val outputAudio = if (engine.provider == CloudTtsProviderType.Mimo) {
             WavAudioSpeedProcessor.process(audio, request.speed)
         } else {
@@ -133,6 +139,7 @@ class CloudTtsAudioSynthesizer internal constructor(
         try {
             temporary.writeBytes(outputAudio.bytes)
             require(temporary.length() > 0) { "语音服务返回空音频" }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (!temporary.renameTo(output)) error("无法保存音频缓存")
         } finally { temporary.delete() }
         return output.length() > 0
@@ -145,5 +152,26 @@ class CloudTtsAudioSynthesizer internal constructor(
         private fun ReadAloudVoice.cloudConfig(): CloudTtsVoiceConfig = runCatching {
             GSON.fromJson(traitsJson, CloudTtsVoiceConfig::class.java)
         }.getOrNull() ?: CloudTtsVoiceConfig()
+    }
+
+    private suspend fun synthesizeWithProvider(
+        engine: CloudTtsEngine,
+        request: CloudTtsSynthesisRequest,
+    ): CloudTtsAudio {
+        return try {
+            registry.get(engine.provider).synthesizeSuspend(engine, request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            val raw = e.message ?: e.javaClass.simpleName
+            val sanitized = CloudTtsErrorSanitizer.sanitize(raw).ifBlank { e.javaClass.simpleName }
+            if (sanitized == e.message) throw e
+            throw IllegalArgumentException(sanitized, e)
+        } catch (t: Exception) {
+            val raw = t.message ?: t.javaClass.simpleName
+            val sanitized = CloudTtsErrorSanitizer.sanitize(raw).ifBlank { t.javaClass.simpleName }
+            if (t is IOException && sanitized == t.message) throw t
+            throw IOException(sanitized, t)
+        }
     }
 }

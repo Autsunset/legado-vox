@@ -5,6 +5,7 @@ import io.legado.app.domain.model.DEFAULT_DAILY_READING_GOAL_MINUTES
 import io.legado.app.domain.model.HomeDashboard
 import io.legado.app.domain.model.HomeDashboardSection
 import io.legado.app.domain.model.MAX_DAILY_READING_GOAL_MINUTES
+import io.legado.app.domain.model.settings.BookshelfHeaderStyle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -12,9 +13,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import java.time.Clock
-import java.time.Duration
-import java.time.ZonedDateTime
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Clock
 
 class HomeDashboardUseCase(
     private val gateway: HomeDashboardGateway,
@@ -58,6 +62,9 @@ class HomeDashboardUseCase(
     fun observeVisibleSections(): Flow<Set<HomeDashboardSection>> =
         gateway.observeVisibleSections()
 
+    fun observeHeaderStyle(): Flow<BookshelfHeaderStyle> =
+        gateway.observeHeaderStyle()
+
     suspend fun updateSelectedSourceSetUrl(sourceUrl: String) {
         gateway.updateSelectedSourceSetUrl(sourceUrl)
     }
@@ -66,23 +73,27 @@ class HomeDashboardUseCase(
         gateway.updateVisibleSections(sections)
     }
 
+    suspend fun updateHeaderStyle(style: BookshelfHeaderStyle) {
+        gateway.updateHeaderStyle(style)
+    }
+
     private fun currentDate(): Flow<String> = flow {
         while (true) {
-            val now = ZonedDateTime.now(clock)
-            emit(now.toLocalDate().toString())
-            val nextDay = now.toLocalDate()
-                .plusDays(1)
-                .atStartOfDay(clock.zone)
+            val now = clock.now()
+            val zone = TimeZone.currentSystemDefault()
+            emit(now.toLocalDateTime(zone).date.toString())
+            val nextDay = now.toLocalDateTime(zone).date
+                .plus(DatePeriod(days = 1))
+                .atStartOfDayIn(zone)
             delay(
-                Duration.between(now, nextDay)
-                    .toMillis()
+                (nextDay - now).inWholeMilliseconds
                     .coerceAtLeast(MIN_DATE_REFRESH_DELAY_MILLIS)
             )
         }
     }.distinctUntilChanged()
 
     private companion object {
-        const val RECENT_BOOK_LIMIT = 7
+        const val RECENT_BOOK_LIMIT = 32
         const val MIN_DATE_REFRESH_DELAY_MILLIS = 1_000L
     }
 }

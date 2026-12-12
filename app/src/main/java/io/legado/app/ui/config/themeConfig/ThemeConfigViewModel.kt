@@ -7,7 +7,6 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.domain.gateway.AppShellSettingsGateway
 import io.legado.app.domain.gateway.CoverSettingsGateway
-import io.legado.app.domain.gateway.LabSettingsGateway
 import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.domain.gateway.ThemeSettingsGateway
 import io.legado.app.domain.model.settings.AppShellSettings
@@ -34,15 +33,14 @@ import kotlinx.coroutines.launch
 import splitties.init.appCtx
 import java.io.File
 import java.io.FileOutputStream
-import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.uuid.Uuid
 
 class ThemeConfigViewModel(
     private val appShellSettingsGateway: AppShellSettingsGateway,
     private val coverSettingsGateway: CoverSettingsGateway,
     private val readSettingsGateway: ReadSettingsGateway,
     private val themeSettingsGateway: ThemeSettingsGateway,
-    private val labSettingsGateway: LabSettingsGateway,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -74,13 +72,6 @@ class ThemeConfigViewModel(
                 _uiState.update { it.copy(fontFolder = settings.fontFolder) }
             }
         }
-        viewModelScope.launch {
-            labSettingsGateway.settings.collect { settings ->
-                _uiState.update {
-                    it.copy(showEInkTheme = settings.enabled && settings.eInkDisplay)
-                }
-            }
-        }
     }
 
     fun onIntent(intent: ThemeConfigIntent) {
@@ -103,8 +94,20 @@ class ThemeConfigViewModel(
             is ThemeConfigIntent.SetComposeEngine -> updateAppShell {
                 it.copy(composeEngine = intent.value)
             }
+            is ThemeConfigIntent.SetEInkGlobalMode -> updateAppShell {
+                it.copy(eInkGlobalMode = intent.enabled)
+            }
+            is ThemeConfigIntent.SetNavigationAnimationStyle -> updateAppShell {
+                it.copy(navigationAnimationStyle = intent.style)
+            }
+            is ThemeConfigIntent.SetTextAnimationLevel -> updateAppShell {
+                it.copy(textAnimationLevel = intent.level)
+            }
             is ThemeConfigIntent.SetPredictiveBackEnabled -> updateAppShell {
                 it.copy(predictiveBackEnabled = intent.enabled)
+            }
+            is ThemeConfigIntent.SetReaderSharedElementEnabled -> updateAppShell {
+                it.copy(readerSharedElementEnabled = intent.enabled)
             }
             is ThemeConfigIntent.SetFontScale -> updateAppShell {
                 it.copy(fontScale = intent.value)
@@ -113,11 +116,11 @@ class ThemeConfigViewModel(
                 transform = { it.copy(showStatusBar = intent.visible) },
                 effect = ThemeConfigEffect.NotifyMain,
             )
-            is ThemeConfigIntent.SetSwipeAnimation -> updateAppShell {
-                it.copy(swipeAnimation = intent.enabled)
-            }
             is ThemeConfigIntent.SetShowBottomView -> updateAppShell {
                 it.copy(showBottomView = intent.visible)
+            }
+            is ThemeConfigIntent.SetUsePagerTopBar -> updateAppShell {
+                it.copy(usePagerTopBar = intent.enabled)
             }
             is ThemeConfigIntent.SetUseFloatingBottomBar -> updateAppShell {
                 it.copy(useFloatingBottomBar = intent.enabled)
@@ -127,6 +130,9 @@ class ThemeConfigViewModel(
             }
             is ThemeConfigIntent.SetTabletInterface -> updateAppShell {
                 it.copy(tabletInterface = intent.value)
+            }
+            is ThemeConfigIntent.SetMultiPaneMode -> updateAppShell {
+                it.copy(multiPaneMode = intent.value)
             }
             is ThemeConfigIntent.SetLabelVisibilityMode -> updateAppShell {
                 it.copy(labelVisibilityMode = intent.value)
@@ -551,7 +557,7 @@ class ThemeConfigViewModel(
                 .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
                 ?: "ttf"
             val fontDir = appFontDir()
-            val temp = File(fontDir, "app_font_${UUID.randomUUID()}.tmp")
+            val temp = File(fontDir, "app_font_${Uuid.random()}.tmp")
             val target = try {
                 fileDoc.openInputStream().getOrThrow().use { input ->
                     FileOutputStream(temp).use(input::copyTo)

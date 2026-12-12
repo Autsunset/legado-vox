@@ -18,7 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.legado.app.ui.widget.components.coui.rememberAppVerticalOverscrollEffect
 
 /**
  * LazyColumn with scrollbar (non-controllable).
@@ -49,6 +51,7 @@ fun ScrollbarLazyColumn(
         verticalArrangement = verticalArrangement,
         horizontalAlignment = horizontalAlignment,
         userScrollEnabled = userScrollEnabled,
+        overscrollEffect = rememberAppVerticalOverscrollEffect(),
         content = content,
     )
 }
@@ -82,6 +85,7 @@ fun FastScrollLazyColumn(
             verticalArrangement = verticalArrangement,
             horizontalAlignment = horizontalAlignment,
             userScrollEnabled = userScrollEnabled,
+            overscrollEffect = rememberAppVerticalOverscrollEffect(),
             content = content,
         )
     }
@@ -98,9 +102,13 @@ fun FastScrollLazyVerticalGrid(
     horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
     userScrollEnabled: Boolean = true,
     showFastScroll: Boolean = true,
+    leadingItemHeight: Dp? = null,
     content: LazyGridScope.() -> Unit,
 ) {
     if (showFastScroll) {
+        val leadingItemExtent = leadingItemHeight?.let {
+            with(LocalDensity.current) { it.roundToPx() + verticalArrangement.spacing.roundToPx() }
+        }
         VerticalGridFastScroller(
             state = state,
             columns = columns,
@@ -108,6 +116,7 @@ fun FastScrollLazyVerticalGrid(
             contentPadding = contentPadding,
             modifier = modifier,
             topContentPadding = contentPadding.calculateTopPadding(),
+            leadingItemExtent = leadingItemExtent,
         ) {
             LazyVerticalGrid(
                 columns = columns,
@@ -117,6 +126,7 @@ fun FastScrollLazyVerticalGrid(
                 verticalArrangement = verticalArrangement,
                 horizontalArrangement = horizontalArrangement,
                 userScrollEnabled = userScrollEnabled,
+                overscrollEffect = rememberAppVerticalOverscrollEffect(),
                 content = content,
             )
         }
@@ -130,6 +140,7 @@ fun FastScrollLazyVerticalGrid(
             verticalArrangement = verticalArrangement,
             horizontalArrangement = horizontalArrangement,
             userScrollEnabled = userScrollEnabled,
+            overscrollEffect = rememberAppVerticalOverscrollEffect(),
             content = content,
         )
     }

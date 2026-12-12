@@ -11,6 +11,7 @@ import io.legado.app.domain.model.AiGenerateRequest
 import io.legado.app.domain.model.AiMessage
 import io.legado.app.domain.model.AiMessagePart
 import io.legado.app.domain.model.AiMessageRole
+import io.legado.app.domain.model.AiPromptTemplate
 import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.AiTaskType
 import io.legado.app.domain.model.AiToolApprovalState
@@ -18,6 +19,7 @@ import io.legado.app.domain.model.AiToolCall
 import io.legado.app.domain.model.toolParts
 import io.legado.app.ui.ai.chat.AiChatBookResultUi
 import io.legado.app.ui.ai.chat.AiChatMessageUi
+import io.legado.app.ui.ai.chat.AiReadingContext
 import io.legado.app.utils.GSON
 
 /**
@@ -36,18 +38,27 @@ class AiChatGenerationUseCase(
         userContent: String,
         history: List<AiChatMessageUi>,
         reasoningLevel: AiReasoningLevel,
-        conversationId: String? = null
+        conversationId: String? = null,
+        readingContext: AiReadingContext? = null
     ): AiGenerateRequest {
-        val preset = aiProfileGateway.getTaskPreset(AiTaskType.CHAT)
+        val chatPreset = aiProfileGateway.getTaskPreset(AiTaskType.CHAT)
+        val preset = chatPreset
             ?: aiProfileGateway.getTaskPreset(AiTaskType.TRANSLATE_CHAPTER)
             ?: error("Please configure a default AI model first")
         return AiGenerateRequest(
             model = preset.model,
-            messages = buildRequestMessages(userContent, history, conversationId),
+            messages = buildRequestMessages(
+                userContent,
+                history,
+                AiPromptTemplate.resolveChat(chatPreset?.promptTemplate),
+                conversationId,
+                readingContext
+            ),
             params = preset.params.copy(
                 reasoningLevel = reasoningLevel.resolveModelDefault(preset.params.reasoningLevel)
             ),
-            tools = aiToolGateway.availableTools()
+            tools = aiToolGateway.availableTools(),
+            sessionId = conversationId
         )
     }
 
@@ -121,7 +132,8 @@ class AiChatGenerationUseCase(
     suspend fun generateTitle(
         userContent: String,
         assistantContent: String,
-        reasoningLevel: AiReasoningLevel
+        reasoningLevel: AiReasoningLevel,
+        conversationId: String? = null
     ): String {
         val preset = aiProfileGateway.getTaskPreset(AiTaskType.CHAT)
             ?: error("No AI model configured")
@@ -137,7 +149,8 @@ class AiChatGenerationUseCase(
             messages = listOf(AiMessage(AiMessageRole.USER, prompt)),
             params = preset.params.copy(
                 reasoningLevel = reasoningLevel.resolveModelDefault(preset.params.reasoningLevel)
-            )
+            ),
+            sessionId = conversationId
         )
         val result = aiTextGateway.generate(request)
         return result.getOrNull()?.text?.trim()?.take(30) ?: userContent.take(20)
@@ -146,9 +159,11 @@ class AiChatGenerationUseCase(
     private suspend fun buildRequestMessages(
         newContent: String,
         history: List<AiChatMessageUi>,
-        conversationId: String? = null
+        basePrompt: String,
+        conversationId: String? = null,
+        readingContext: AiReadingContext? = null
     ): List<AiMessage> {
-        val system = buildSystemPrompt(conversationId)
+        val system = buildSystemPrompt(basePrompt, conversationId, readingContext)
         val trimmedHistory = history.trimForRequest(MAX_HISTORY_MESSAGES)
         val messages = trimmedHistory.flatMap {
             when (it.role) {
@@ -202,24 +217,39 @@ class AiChatGenerationUseCase(
         ) + toolResults
     }
 
-    private suspend fun buildSystemPrompt(conversationId: String? = null): String {
-        val base = """
-            You are a helpful AI assistant inside a reading app.
-            Render answers in complete Markdown when structure helps.
-            Use local reading tools when the user asks about bookshelf books, current reading progress, chapters, bookmarks, reading statistics, existing AI notes, character profiles, relationships, world-book entries, or outlines.
-            For requests like summarizing, explaining, or continuing from the current chapter, use the local book and chapter tools before answering.
-            If a tool says content is missing or unavailable, state that limitation clearly and do not invent book content.
-            Save notes or summaries only when the user explicitly asks to save them.
-            Do not reveal hidden chain-of-thought. If reasoning is useful, provide a brief reasoning summary.
-        """.trimIndent()
+    private suspend fun buildSystemPrompt(
+        basePrompt: String,
+        conversationId: String? = null,
+        readingContext: AiReadingContext? = null
+    ): String {
+        val contextBlock = readingContext?.let { ctx ->
+            buildString {
+                append("\n\n## Current Reading Context\n")
+                append("The user opened AI chat while reading:\n")
+                append("- Book: ").append(ctx.bookName.ifBlank { "Unknown" })
+                if (ctx.bookAuthor.isNotBlank()) {
+                    append(" (Author: ").append(ctx.bookAuthor).append(")")
+                }
+                append("\n- bookUrl: ").append(ctx.bookUrl)
+                if (ctx.chapterIndex != null || ctx.chapterTitle.isNotBlank()) {
+                    append("\n- Current Chapter: ")
+                    if (ctx.chapterTitle.isNotBlank()) append(ctx.chapterTitle)
+                    if (ctx.chapterIndex != null) {
+                        append(" (0-based chapterIndex: ").append(ctx.chapterIndex).append(")")
+                    }
+                }
+                append("\nWhen the user refers to the current book or chapter without naming another book, use this exact bookUrl and chapterIndex with local reading tools.")
+            }
+        }.orEmpty()
 
-        if (conversationId == null) return base
+        val promptWithContext = basePrompt + contextBlock
+        if (conversationId == null) return promptWithContext
 
         val memories = aiMemoryGateway.getForPrompt(conversationId)
-        if (memories.isEmpty()) return base
+        if (memories.isEmpty()) return promptWithContext
 
         val memoryBlock = memories.joinToString("\n") { "- ${it.key}: ${it.value}" }
-        return "$base\n\n## User Memory\nThe following facts about the user have been remembered from prior conversations:\n$memoryBlock"
+        return "$promptWithContext\n\n## User Memory\nThe following facts about the user have been remembered from prior conversations:\n$memoryBlock"
     }
 
     private fun AiReasoningLevel.resolveModelDefault(default: AiReasoningLevel): AiReasoningLevel {

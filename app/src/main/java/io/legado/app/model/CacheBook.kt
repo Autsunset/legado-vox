@@ -9,12 +9,15 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.isLocal
+import io.legado.app.model.CacheBook.explicitFifo
+import io.legado.app.model.cache.CacheDownloadActivity
+import io.legado.app.model.cache.CacheRecoveryWork
 import io.legado.app.model.cache.CacheDownloadRequest
 import io.legado.app.model.cache.CacheDownloadStateStore
 import io.legado.app.model.cache.ChapterSelection
 import io.legado.app.model.cache.ExplicitCacheBookFifo
+import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
 import io.legado.app.service.CacheBookService
-import io.legado.app.ui.config.otherConfig.OtherConfig
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.onEachParallel
 import kotlinx.coroutines.CompletableDeferred
@@ -38,6 +41,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.koin.core.context.GlobalContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -66,13 +70,15 @@ object CacheBook {
         private val processMutex = Mutex()
         private val workingState = MutableStateFlow(true)
 
+        private val cacheSettingsGateway get() = GlobalContext.get().get<DownloadCacheSettingsGateway>()
+
         fun setWorkingState(value: Boolean) {
             workingState.value = value
         }
 
         suspend fun startProcessJob(context: CoroutineContext) = processMutex.withLock {
             setWorkingState(true)
-            val concurrency = OtherConfig.cacheBookThreadCount.coerceIn(1, maxDownloadConcurrency)
+            val concurrency = cacheSettingsGateway.currentSettings.cacheBookThreadCount.coerceIn(1, maxDownloadConcurrency)
             flow {
                 while (currentCoroutineContext().isActive && taskMap.isNotEmpty() && !isPaused) {
                     if (!workingState.value) {
@@ -182,10 +188,31 @@ object CacheBook {
     private var lastSummaryUpdateTime = 0L
     private const val SUMMARY_UPDATE_THROTTLE_MS = 100L
 
+    // 完成的下载单元：每次成功都 +1，即使同一章被重复缓存。进度分母靠它与 waiting/running/failure
+    // 相加得出，必须保持「每出队一章就有一个归宿」，否则重复成功会让进度永远差一章。
     private val successDownloadCount = AtomicInteger(0)
+    // 会话内「已缓存」按 (书, 章节) 去重：重复派发、换源补缓存同一章只算一章，
+    // 只用于通知文案，不参与进度计算。按书分组，会话结束时整体清空。
+    private val uniqueCachedCount = AtomicInteger(0)
+    private val successChapterIndices = ConcurrentHashMap<String, MutableSet<Int>>()
 
     val cacheBookMap: ConcurrentHashMap<String, CacheBookModel>
         get() = coordinator.taskMap
+
+    /** 记录一章真正缓存成功；返回值是本次会话的完成单元数。 */
+    private fun markChapterCached(bookUrl: String, chapterIndex: Int): Int {
+        val indices = successChapterIndices.computeIfAbsent(bookUrl) { ConcurrentHashMap.newKeySet() }
+        if (indices.add(chapterIndex)) {
+            uniqueCachedCount.incrementAndGet()
+        }
+        return successDownloadCount.incrementAndGet()
+    }
+
+    private fun clearSuccessCount() {
+        successChapterIndices.clear()
+        uniqueCachedCount.set(0)
+        successDownloadCount.set(0)
+    }
 
     fun errorIndices(bookUrl: String): Set<Int> {
         return stateStore.bookState(bookUrl)?.failedIndices.orEmpty()
@@ -196,6 +223,12 @@ object CacheBook {
         stateStore.markBookFailed(bookUrl, message)
         updateSummary()
         _queueChangedFlow.tryEmit(bookUrl)
+    }
+
+    internal fun recoveryActivity(bookUrl: String): CacheDownloadActivity? {
+        // Unlike downloadStateFlow, these describe the current owners of work.
+        if (CacheBookService.isAdmittingForRecovery(bookUrl)) return CacheDownloadActivity.Admission
+        return cacheBookMap[bookUrl]?.recoveryActivity(isPaused) ?: CacheRecoveryWork.activity(bookUrl)
     }
 
     fun diagnostics(): Diagnostics {
@@ -301,7 +334,11 @@ object CacheBook {
     fun start(context: Context, request: CacheDownloadRequest, isLocal: Boolean = false) {
         if (isLocal) return
         if (!request.hasValidSelection()) return
-        isPaused = false
+        // Reading preloads must obey a user-paused download queue. Manual and batch requests
+        // remain explicit resume actions.
+        if (request.source != io.legado.app.model.cache.CacheDownloadSource.ReadPreload) {
+            isPaused = false
+        }
         startCacheBookService(context) {
             action = IntentAction.start
             putRequestExtras(request)
@@ -321,7 +358,9 @@ object CacheBook {
         val finalRequests = validRequests.filterNot { it.bookUrl in localBookUrls }
         if (finalRequests.isEmpty()) return@withContext
 
-        isPaused = false
+        if (validRequests.any { it.source != io.legado.app.model.cache.CacheDownloadSource.ReadPreload }) {
+            isPaused = false
+        }
         // 如果请求较多，可以通过 Intent 传递一个特殊的标志让 Service 自己去检查队列，
         // 或者分批发送。这里我们先简单处理，但确保不在主线程做数据库查询。
         finalRequests.forEach { request ->
@@ -592,7 +631,7 @@ object CacheBook {
         cacheBookMap.forEach { (_, model) -> model.stop() }
         cacheBookMap.clear()
         synchronized(explicitFifo) { explicitFifo.clear() }
-        successDownloadCount.set(0)
+        clearSuccessCount()
         pendingRemoveRequests.values.forEach { it.complete(false) }
         pendingRemoveRequests.clear()
         clearPendingAdmissions()
@@ -619,7 +658,7 @@ object CacheBook {
             cacheBookMap.remove(it)
             synchronized(explicitFifo) { explicitFifo.remove(it) }
         }
-        successDownloadCount.set(0)
+        clearSuccessCount()
         pendingRemoveRequests.values.forEach { it.complete(false) }
         pendingRemoveRequests.clear()
         clearPendingAdmissions()
@@ -683,7 +722,7 @@ object CacheBook {
         } else {
             0
         }
-        return "下载中:$downloadingCount | 等待:$waitingCount | 暂停:$pausedCount | 失败:${stateStore.state.totalFailure} | 已缓存:${successDownloadCount.get()}"
+        return "下载中:$downloadingCount | 等待:$waitingCount | 暂停:$pausedCount | 失败:${stateStore.state.totalFailure} | 已缓存:${uniqueCachedCount.get()}"
     }
 
     private fun CacheDownloadRequest.hasValidSelection(): Boolean {
@@ -798,7 +837,8 @@ object CacheBook {
         override val cacheBookMap: ConcurrentHashMap<String, CacheBookModel>
             get() = CacheBook.cacheBookMap
 
-        override fun incrementSuccessCount(): Int = CacheBook.successDownloadCount.incrementAndGet()
+        override fun incrementSuccessCount(bookUrl: String, chapterIndex: Int): Int =
+            CacheBook.markChapterCached(bookUrl, chapterIndex)
         override fun onTaskQueuesChanged(bookUrl: String) {
             CacheBook.notifyTaskQueuesChanged(bookUrl)
         }

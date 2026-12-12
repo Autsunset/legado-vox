@@ -4,16 +4,16 @@ import androidx.annotation.Keep
 import com.google.gson.JsonObject
 import io.legado.app.domain.gateway.AiStreamEvent
 import io.legado.app.domain.model.AiAvailableModel
-import io.legado.app.domain.model.AiCapability
 import io.legado.app.domain.model.AiGenerateRequest
 import io.legado.app.domain.model.AiGenerateResponse
+import io.legado.app.domain.model.AiHttpException
 import io.legado.app.domain.model.AiMessage
 import io.legado.app.domain.model.AiMessageRole
 import io.legado.app.domain.model.AiProtocol
 import io.legado.app.domain.model.AiProviderConfig
-import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.AiToolCall
 import io.legado.app.domain.model.AiToolDefinition
+import io.legado.app.help.MimoEndpoints
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.await
 import io.legado.app.help.http.newCallResponse
@@ -65,38 +65,29 @@ class AnthropicHandler : AiProtocolHandler {
         )
         request.tools.takeIf { it.isNotEmpty() }?.let { body["tools"] = it.toAnthropicTools() }
         systemPrompt?.let { body["system"] = it }
-        // Reasoning config — suppress temperature when thinking is enabled
-        val reasoningLevel = request.params.reasoningLevel
-        if (hasReasoningCapability(request.model.capabilities)) {
-            val thinking = buildMap<String, Any> {
-                put("type", if (reasoningLevel == AiReasoningLevel.OFF) "disabled" else "adaptive")
-                if (reasoningLevel != AiReasoningLevel.OFF) {
-                    put("display", "summarized")
-                }
-            }
-            body["thinking"] = thinking
-            reasoningLevel.effortFor(provider)?.let {
-                body["output_config"] = mapOf("effort" to it)
-            }
-        } else {
-            request.params.temperature?.let { body["temperature"] = it }
-        }
+        body.applyAnthropicReasoning(request)
         request.params.topP?.let { body["top_p"] = it }
 
         return retryWithBackoff(maxAttempts = 3, keyRotator = keyRotator) {
-            val response = aiOkHttpClient.newCallStrResponse {
-                url(provider.baseUrl + provider.messagesPath)
+            val activeKey = keyRotator.currentKey
+            val effectiveBaseUrl = resolveAnthropicCompatibleBaseUrl(provider.baseUrl, activeKey)
+            val messagesUrl = resolveEndpointUrl(effectiveBaseUrl, provider.messagesPath, "/v1/messages", activeKey)
+            val response = request.httpClient().newCallStrResponse {
+                url(messagesUrl)
                 postJson(GSON.toJson(body))
                 addHeaders(
-                    provider.headers + provider.customHeaders + mapOf(
-                        "x-api-key" to keyRotator.currentKey,
-                        "anthropic-version" to "2023-06-01",
-                        "Content-Type" to "application/json"
+                    provider.aiRequestHeaders(
+                        sessionId = request.sessionId,
+                        protocolHeaders = mapOf(
+                            "x-api-key" to activeKey,
+                            "anthropic-version" to "2023-06-01",
+                            "Content-Type" to "application/json"
+                        )
                     )
                 )
             }
             if (!response.isSuccessful()) {
-                throw Exception("HTTP ${response.code()}: ${response.message()}")
+                throw AiHttpException(response.code(), response.httpErrorMessage())
             }
             val json = GSON.fromJson(response.body, AnthropicMessageResponse::class.java)
             val text = json?.content
@@ -133,39 +124,30 @@ class AnthropicHandler : AiProtocolHandler {
         )
         request.tools.takeIf { it.isNotEmpty() }?.let { body["tools"] = it.toAnthropicTools() }
         systemPrompt?.let { body["system"] = it }
-        // Reasoning config — suppress temperature when thinking is enabled
-        val reasoningLevel = request.params.reasoningLevel
-        if (hasReasoningCapability(request.model.capabilities)) {
-            val thinking = buildMap<String, Any> {
-                put("type", if (reasoningLevel == AiReasoningLevel.OFF) "disabled" else "adaptive")
-                if (reasoningLevel != AiReasoningLevel.OFF) {
-                    put("display", "summarized")
-                }
-            }
-            body["thinking"] = thinking
-            reasoningLevel.effortFor(provider)?.let {
-                body["output_config"] = mapOf("effort" to it)
-            }
-        } else {
-            request.params.temperature?.let { body["temperature"] = it }
-        }
+        body.applyAnthropicReasoning(request)
         request.params.topP?.let { body["top_p"] = it }
 
         val keyRotator = KeyRotator(provider.apiKey)
         val response = retryWithBackoff(maxAttempts = 3, keyRotator = keyRotator) {
-            aiOkHttpClient.newCallResponse {
-                url(provider.baseUrl + provider.messagesPath)
+            val activeKey = keyRotator.currentKey
+            val effectiveBaseUrl = resolveAnthropicCompatibleBaseUrl(provider.baseUrl, activeKey)
+            val messagesUrl = resolveEndpointUrl(effectiveBaseUrl, provider.messagesPath, "/v1/messages", activeKey)
+            request.httpClient().newCallResponse {
+                url(messagesUrl)
                 postJson(GSON.toJson(body))
                 addHeaders(
-                    provider.headers + provider.customHeaders + mapOf(
-                        "x-api-key" to keyRotator.currentKey,
-                        "anthropic-version" to "2023-06-01",
-                        "Content-Type" to "application/json"
+                    provider.aiRequestHeaders(
+                        sessionId = request.sessionId,
+                        protocolHeaders = mapOf(
+                            "x-api-key" to activeKey,
+                            "anthropic-version" to "2023-06-01",
+                            "Content-Type" to "application/json"
+                        )
                     )
                 )
             }.also {
                 if (!it.isSuccessful) {
-                    throw Exception("HTTP ${it.code}: ${it.message}")
+                    throw AiHttpException(it.code, it.httpErrorMessage())
                 }
             }
         }
@@ -259,27 +241,42 @@ class AnthropicHandler : AiProtocolHandler {
             "Anthropic configuration incomplete: baseUrl and apiKey are required"
         }
         val keyRotator = KeyRotator(provider.apiKey)
-        val modelsUrl = provider.modelsPath?.let { provider.baseUrl + it }
-            ?: provider.modelsUrl
-            ?: (provider.baseUrl + "/v1/models")
         return retryWithBackoff(maxAttempts = 2, keyRotator = keyRotator) {
+            val activeKey = keyRotator.currentKey
+            val effectiveBaseUrl = resolveAnthropicCompatibleBaseUrl(provider.baseUrl, activeKey)
+            val modelsUrl = provider.modelsPath?.let {
+                resolveEndpointUrl(effectiveBaseUrl, it, "/v1/models", activeKey)
+            } ?: provider.modelsUrl?.let { resolveOpenAiCompatibleModelsUrl(it, activeKey) }
+                ?: (effectiveBaseUrl + "/v1/models")
             val response = okHttpClient.newCallStrResponse {
                 url(modelsUrl)
                 addHeaders(
-                    provider.headers + provider.customHeaders + mapOf(
-                        "x-api-key" to keyRotator.currentKey,
-                        "anthropic-version" to "2023-06-01",
-                        "Content-Type" to "application/json"
+                    provider.aiRequestHeaders(
+                        sessionId = null,
+                        protocolHeaders = mapOf(
+                            "x-api-key" to activeKey,
+                            "anthropic-version" to "2023-06-01",
+                            "Content-Type" to "application/json"
+                        )
                     )
                 )
             }
             if (!response.isSuccessful()) {
-                throw Exception("HTTP ${response.code()}: ${response.message()}")
+                throw AiHttpException(response.code(), response.httpErrorMessage())
             }
             val json = GSON.fromJson(response.body, AnthropicModelsResponse::class.java)
             json?.data.toAvailableModels()
         }
     }
+}
+
+internal fun resolveAnthropicCompatibleBaseUrl(baseUrl: String, apiKey: String): String {
+    val normalized = MimoEndpoints.normalizeBaseUrl(baseUrl, "/v1/messages")
+    return MimoEndpoints.rewriteOfficialUrlIfMismatched(
+        url = normalized,
+        apiKey = apiKey,
+        defaultPathIfMissing = "/anthropic",
+    )
 }
 
 // ---- Message & tool format converters ----
@@ -317,7 +314,14 @@ internal fun List<AiMessage>.toAnthropicMessages(): List<Map<String, Any?>> {
             }
             else -> mapOf(
                 "role" to if (message.role == AiMessageRole.ASSISTANT) "assistant" else "user",
-                "content" to message.content
+                "content" to if (message.images.isEmpty()) message.content else buildList {
+                    add(mapOf("type" to "text", "text" to message.content))
+                    message.images.forEach { image ->
+                        add(mapOf("type" to "image", "source" to mapOf(
+                            "type" to "base64", "media_type" to image.mimeType, "data" to image.base64Data,
+                        )))
+                    }
+                }
             )
         }
     }

@@ -2,7 +2,6 @@ package io.legado.app.ui.config.ai
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.legado.app.R
 import io.legado.app.domain.gateway.AiProfileGateway
 import io.legado.app.domain.gateway.AiTextGateway
 import io.legado.app.domain.model.AiGenerateRequest
@@ -10,6 +9,7 @@ import io.legado.app.domain.model.AiGenerationParams
 import io.legado.app.domain.model.AiMessage
 import io.legado.app.domain.model.AiMessageRole
 import io.legado.app.domain.model.AiModelDraft
+import io.legado.app.domain.model.AiProtocol
 import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.help.LocalNetworkAccess
 import io.legado.app.help.targetsLocalNetwork
@@ -50,7 +50,7 @@ class AiModelEditViewModel(
             ) { providers, models ->
                 providers to models
             }.collect { (providers, models) ->
-                val providerOptions = providers.map {
+                val providerOptions = providers.filter { it.protocol !in AiProtocol.imageProtocols }.map {
                     AiModelProviderOptionUi(
                         id = it.id,
                         name = it.name,
@@ -64,7 +64,7 @@ class AiModelEditViewModel(
                     val selectedProviderId = current.providerId
                         ?: model?.providerId
                         ?: initialProviderId
-                        ?: providers.firstOrNull()?.id
+                        ?: providerOptions.firstOrNull()?.id
                     if (current.initialized) {
                         current.copy(providers = providerOptions)
                     } else {
@@ -97,14 +97,6 @@ class AiModelEditViewModel(
             is AiModelEditIntent.UpdateReasoningLevel -> _uiState.update { it.copy(reasoningLevel = intent.value) }
             AiModelEditIntent.Save -> save(navigateBack = true)
             AiModelEditIntent.TestConnection -> testConnection()
-            is AiModelEditIntent.LocalNetworkPermissionResult -> {
-                if (intent.granted) {
-                    testConnection()
-                } else {
-                    val message = appCtx.getString(R.string.local_network_permission_required)
-                    _effects.tryEmit(AiModelEditEffect.ShowMessage(message))
-                }
-            }
         }
     }
 
@@ -129,10 +121,12 @@ class AiModelEditViewModel(
     }
 
     private fun testConnection() {
-        val state = _uiState.value
-        if (state.isTesting) return
-        val baseUrl = state.providers.firstOrNull { it.id == state.providerId }?.baseUrl.orEmpty()
-        if (baseUrl.targetsLocalNetwork() && !LocalNetworkAccess.isGranted(appCtx)) {
+        // 局域网里的 AI 服务在 Android 17+ 需要本地网络权限，未授予时系统静默丢包、只报连接超时。
+        val baseUrl = _uiState.value.providers
+            .firstOrNull { it.id == _uiState.value.providerId }
+            ?.baseUrl
+            .orEmpty()
+        if (!LocalNetworkAccess.isGranted(appCtx) && baseUrl.targetsLocalNetwork()) {
             _effects.tryEmit(AiModelEditEffect.RequestLocalNetworkPermission)
             return
         }

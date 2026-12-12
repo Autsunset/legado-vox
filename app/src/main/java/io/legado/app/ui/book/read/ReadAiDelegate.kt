@@ -19,6 +19,8 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ReadBook
+import io.legado.app.model.translation.TranslationChapterKey
+import io.legado.app.model.translation.TranslationChapterStatus
 import io.legado.app.model.translation.TranslationManager
 import io.legado.app.utils.MD5Utils
 import kotlinx.collections.immutable.toImmutableList
@@ -29,11 +31,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
-import java.util.UUID
+import kotlin.uuid.Uuid
 
 /**
  * 阅读页 AI 域：章节摘要、划词净化、划词重写、重写预设配置。
@@ -76,6 +79,11 @@ class ReadAiDelegate(
         suspend fun findChapter(bookUrl: String, chapterIndex: Int): BookChapter?
 
         suspend fun listChapters(bookUrl: String): List<BookChapter>
+
+        /** 翻译任务状态落在阅读态快照里，由阅读页统一渲染。 */
+        val translationStatus: TranslationChapterStatus
+
+        fun updateTranslationStatus(status: TranslationChapterStatus)
     }
 
     private val _uiState = MutableStateFlow(ReadAiUiState())
@@ -86,10 +94,48 @@ class ReadAiDelegate(
     private var aiTextRewriteJob: Job? = null
     private var pendingAiTextCleanRequest: PendingAiTextCleanRequest? = null
     private var pendingAiTextRewriteRequest: PendingAiTextRewriteRequest? = null
+    private var translationStatusJob: Job? = null
+    private var observedTranslationKey: TranslationChapterKey? = null
+
+    /**
+     * 观察当前章节的翻译任务状态，并把变化推给阅读页。
+     *
+     * 返回当前状态，供阅读态快照同步取用；同一章节已在观察中时直接复用，不重建订阅。
+     */
+    fun observeChapterTranslation(book: Book?, chapterIndex: Int): TranslationChapterStatus {
+        val key = book
+            ?.takeIf { it.getTranslationMode() }
+            ?.let { TranslationChapterKey(it.bookUrl, chapterIndex) }
+        if (key == observedTranslationKey && translationStatusJob?.isActive == true) {
+            return host.translationStatus
+        }
+
+        translationStatusJob?.cancel()
+        val taskFlow = key?.let {
+            TranslationManager.getChapterTaskStateFlow(it.bookUrl, it.chapterIndex)
+        }
+        if (taskFlow == null) {
+            observedTranslationKey = null
+            return TranslationChapterStatus.Idle
+        }
+
+        observedTranslationKey = key
+        translationStatusJob = scope.launch {
+            taskFlow.takeWhile { taskState ->
+                if (observedTranslationKey == taskState.key) {
+                    host.updateTranslationStatus(taskState.status)
+                }
+                taskState.status == TranslationChapterStatus.Translating ||
+                        taskState.status == TranslationChapterStatus.Thinking
+            }.collect {}
+            if (observedTranslationKey == key) observedTranslationKey = null
+        }
+        return taskFlow.value.status
+    }
 
     /**
      * 关闭 sheet 时的收尾：取消在途任务并清空对应子状态。
-     * `activeSheet` 本身由 `ReadBookViewModel` 统一置空。
+     * 当前层由 `ReadBookViewModel` 统一出栈，保留下面的父 Sheet。
      */
     fun onSheetDismissed(sheet: ReadBookSheet?) {
         when (sheet) {
@@ -113,6 +159,20 @@ class ReadAiDelegate(
     }
 
     // --- 章节摘要 ---
+
+    fun openAiChat(emitEffect: (ReadBookEffect) -> Unit) {
+        val book = ReadBook.book
+        host.closeReadMenu()
+        emitEffect(
+            ReadBookEffect.OpenAiChat(
+                bookUrl = book?.bookUrl,
+                bookName = book?.name,
+                bookAuthor = book?.author,
+                chapterIndex = ReadBook.durChapterIndex.takeIf { book != null },
+                chapterTitle = host.chapterName,
+            )
+        )
+    }
 
     fun openChapterSummary() {
         val book = ReadBook.book ?: return
@@ -300,7 +360,9 @@ class ReadAiDelegate(
             return
         }
         val chapterTitle = host.chapterName
-        val visibleContent = ReadBook.curTextChapter?.getContent().orEmpty()
+        val visibleContent = ReadBook.readerChapterInputWindow.current
+            ?.takeIf { it.chapter.index == chapterIndex }
+            ?.source?.semanticContent.orEmpty()
         val (contextBefore, contextAfter) = buildSelectionContext(
             content = visibleContent,
             selectedText = text,
@@ -507,7 +569,7 @@ class ReadAiDelegate(
 
     fun openAiCurrentChapterRewrite() {
         val book = ReadBook.book ?: return
-        val chapter = ReadBook.curTextChapter?.chapter ?: return
+        val chapter = ReadBook.readerChapterInputWindow.current?.chapter ?: return
         scope.launch {
             val text = withContext(IO) {
                 getEffectiveChapterContent(book, chapter).trim()
@@ -536,7 +598,9 @@ class ReadAiDelegate(
         val book = ReadBook.book ?: return
         val chapterTitle = host.findChapter(book.bookUrl, chapterIndex)?.title
             ?: host.chapterName
-        val visibleContent = ReadBook.curTextChapter?.getContent().orEmpty()
+        val visibleContent = ReadBook.readerChapterInputWindow.current
+            ?.takeIf { it.chapter.index == chapterIndex }
+            ?.source?.semanticContent.orEmpty()
         val (contextBefore, contextAfter) = buildSelectionContext(
             content = visibleContent,
             selectedText = text,
@@ -1009,7 +1073,7 @@ class ReadAiDelegate(
         val editingId = config.editingPresetId
         val savedPresets = if (editingId == null) {
             config.presets + AiRewritePresetUi(
-                id = UUID.randomUUID().toString(),
+                id = Uuid.random().toString(),
                 name = name,
                 instruction = instruction,
             )

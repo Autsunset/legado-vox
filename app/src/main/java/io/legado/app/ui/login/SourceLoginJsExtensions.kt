@@ -7,6 +7,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.model.ReadAloud
+import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.rss.read.RssJsExtensions
 import io.legado.app.ui.widget.dialog.BottomWebViewDialog
 import io.legado.app.utils.FileUtils
@@ -23,7 +24,8 @@ import java.lang.ref.WeakReference
 class SourceLoginJsExtensions(
     activity: AppCompatActivity?, source: BaseSource?,
     private val bookType: Int = 0,
-    callback: Callback? = null
+    callback: Callback? = null,
+    private val browserHeightPercent: Int = 0,
 ) : RssJsExtensions(activity, source) {
     private val callbackRef: WeakReference<Callback> = WeakReference(callback)
     interface Callback {
@@ -46,7 +48,11 @@ class SourceLoginJsExtensions(
 
     override fun open(name: String, url: String?, title: String?, origin: String?) {
         if (name == "login") {
-            activityRef.get()?.toastOnUi("已在登录界面")
+            if (activityRef.get() is MainActivity && MainActivity.hasActiveSourceLoginRoute) {
+                activityRef.get()?.toastOnUi("已在登录界面")
+            } else {
+                super.open(name, url, title, origin)
+            }
             return
         }
         super.open(name, url, title, origin)
@@ -98,7 +104,8 @@ class SourceLoginJsExtensions(
                 url,
                 html,
                 preloadJs,
-                config
+                config,
+                browserHeightPercent,
             )
         )
     }

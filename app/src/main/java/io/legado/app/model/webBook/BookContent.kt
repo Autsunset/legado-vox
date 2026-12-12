@@ -7,20 +7,21 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ContentRule
+import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
+import io.legado.app.domain.gateway.ReadSettingsGateway
 import io.legado.app.exception.ContentEmptyException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.ChapterCacheTheme
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.isVideo
-import io.legado.app.help.config.AppConfig
 import io.legado.app.model.Debug
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setChapter
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setNextChapterUrl
 import io.legado.app.model.analyzeRule.AnalyzeUrl
-import io.legado.app.ui.config.otherConfig.OtherConfig
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.mapAsync
@@ -28,6 +29,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.flow
 import org.apache.commons.text.StringEscapeUtils
+import org.koin.core.context.GlobalContext
 import splitties.init.appCtx
 import kotlin.coroutines.coroutineContext
 
@@ -37,9 +39,11 @@ import kotlin.coroutines.coroutineContext
 object BookContent {
 
     private const val maxNextPageConcurrency = 4
+    private val cacheSettingsGateway get() = GlobalContext.get().get<DownloadCacheSettingsGateway>()
+    private val readSettingsGateway get() = GlobalContext.get().get<ReadSettingsGateway>()
 
     @Throws(Exception::class)
-    suspend fun analyzeContent(
+    internal suspend fun analyzeContent(
         bookSource: BookSource,
         book: Book,
         bookChapter: BookChapter,
@@ -48,7 +52,7 @@ object BookContent {
         body: String?,
         nextChapterUrl: String?,
         needSave: Boolean = true
-    ): String {
+    ): ChapterContentResult {
         body ?: throw NoStackTraceException(
             appCtx.getString(R.string.error_get_web_content, baseUrl)
         )
@@ -119,7 +123,7 @@ object BookContent {
                 for (urlStr in contentData.second) {
                     emit(urlStr)
                 }
-            }.mapAsync(OtherConfig.threadCount.coerceIn(1, maxNextPageConcurrency)) { urlStr ->
+            }.mapAsync(cacheSettingsGateway.currentSettings.threadCount.coerceIn(1, maxNextPageConcurrency)) { urlStr ->
                 val analyzeUrl = AnalyzeUrl(
                     mUrl = urlStr,
                     source = bookSource,
@@ -159,28 +163,18 @@ object BookContent {
             }
         }
         var contentStr = contentBuilder.toString()
+        val theme = coroutineContext[ChapterCacheTheme]
         val titleRule = contentRule.title //先正文再章节名称
         if (!titleRule.isNullOrBlank()) {
-            var title = analyzeRule.runCatching {
+            val title = analyzeRule.runCatching {
                 getString(titleRule)
             }.onFailure {
                 Debug.log(bookSource.bookSourceUrl, "获取标题出错, ${it.localizedMessage}")
             }.getOrNull()
             if (!title.isNullOrBlank()) {
-                val matchResult = AppPattern.imgRegex.find(title)
-                if (matchResult != null) {
-                    matchResult.groupValues[1]
-                    val (group1,group2) = matchResult.destructured
-                    title = if (group1 != "") {
-                        group1
-                    } else {
-                        bookChapter.title
-                    }
-                    bookChapter.reviewImg = group2
-                }
-                bookChapter.title = title
-                bookChapter.titleMD5 = null
-                appDb.bookChapterDao.update(bookChapter)
+                val image = AppPattern.imgRegex.find(title)
+                val chapterTitle = image?.groupValues?.get(1)?.ifEmpty { bookChapter.title } ?: title
+                BookHelp.applySourceChapterTitle(book, bookChapter, chapterTitle, image?.groupValues?.get(2), theme)
             }
         }
         //全文替换
@@ -201,10 +195,8 @@ object BookContent {
         if (!bookChapter.isVolume && contentStr.isBlank()) {
             throw ContentEmptyException("内容为空")
         }
-        if (needSave) {
-            BookHelp.saveContent(bookSource, book, bookChapter, contentStr)
-        }
-        return contentStr
+        val writeError = if (needSave) BookHelp.saveContent(book, bookChapter, contentStr, theme) else null
+        return ChapterContentResult(contentStr, theme?.fingerprint, writeError)
     }
 
     @Throws(Exception::class)
@@ -231,7 +223,7 @@ object BookContent {
         var content = analyzeRule.getString(contentRule.content, unescape = false)
         if (!book.isAudio && !book.isVideo) { //音频和视频获取的是链接，不需要html格式化 && !book.isVideo
             val useHtmlMap = mutableMapOf<String, String>()
-            if (AppConfig.adaptSpecialStyle) {
+            if (readSettingsGateway.currentSettings.adaptSpecialStyle) {
                 content = AppPattern.useHtmlRegex.replace(content) {
                     val placeholder = "{usehtml_${useHtmlMap.size}}"
                     useHtmlMap[placeholder] = it.value

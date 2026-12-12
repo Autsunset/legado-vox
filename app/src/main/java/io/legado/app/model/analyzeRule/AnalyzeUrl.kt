@@ -4,9 +4,6 @@ import android.annotation.SuppressLint
 import android.util.Base64
 import androidx.annotation.Keep
 import androidx.media3.common.MediaItem
-import cn.hutool.core.codec.PercentCodec
-import cn.hutool.core.net.RFC3986
-import cn.hutool.core.util.HexUtil
 import com.bumptech.glide.load.model.GlideUrl
 import com.script.buildScriptBindings
 import com.script.rhino.RhinoScriptEngine
@@ -16,11 +13,12 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.CacheManager
 import io.legado.app.help.ConcurrentRateLimiter
 import io.legado.app.help.JsExtensions
-import io.legado.app.help.config.AppConfig
+import io.legado.app.help.crypto.toHexString
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.glide.GlideHeaders
 import io.legado.app.help.http.BackstageWebView
@@ -52,6 +50,7 @@ import io.legado.app.utils.isXml
 import io.legado.app.utils.parseIpsFromString
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -59,13 +58,20 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.koin.core.context.GlobalContext
+import org.mozilla.javascript.CompilerEnvirons
+import org.mozilla.javascript.Context
+import org.mozilla.javascript.EvaluatorException
+import org.mozilla.javascript.Parser
+import org.mozilla.javascript.ast.Name
+import org.mozilla.javascript.ast.ObjectProperty
+import org.mozilla.javascript.ast.PropertyGet
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.regex.Pattern
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -84,6 +90,14 @@ class AnalyzeUrl(
     private val page: Int? = null,
     private val speakText: String? = null,
     private val speakSpeed: Int? = null,
+    /**
+     * 当前片段使用的音色，供支持原生发言人目录的朗读源在 URL 里拼参数，
+     * 例如 `?v={{currentToneID}}`。默认空串，不带目录的源不受影响。
+     */
+    private val currentToneID: String = "",
+    private val currentSpeakerName: String = "",
+    private val currentEmotionName: String = "",
+    private val currentEmotionTag: String = "",
     private var baseUrl: String = "",
     private val source: BaseSource? = null,
     private val ruleData: RuleDataInterface? = null,
@@ -121,6 +135,7 @@ class AnalyzeUrl(
     private val domain: String
     private var webViewDelayTime: Long = 0
     private val concurrentRateLimiter = ConcurrentRateLimiter(source)
+    private val cacheSettingsGateway get() = GlobalContext.get().get<DownloadCacheSettingsGateway>()
 
     // 服务器ID
     var serverID: Long? = null
@@ -128,10 +143,10 @@ class AnalyzeUrl(
 
     init {
         coroutineContext = coroutineContext.minusKey(ContinuationInterceptor)
-        val urlMatcher = paramPattern.matcher(baseUrl)
-        if (urlMatcher.find()) baseUrl = baseUrl.substring(0, urlMatcher.start())
+        val urlMatch = paramPattern.find(baseUrl)
+        if (urlMatch != null) baseUrl = baseUrl.substring(0, urlMatch.range.first)
         (headerMapF ?: runScriptWithContext(coroutineContext) {
-            source?.getHeaderMap(AppConfig.userAgent, hasLoginHeader)
+            source?.getHeaderMap(cacheSettingsGateway.currentSettings.userAgent, hasLoginHeader)
         })?.let {
             headerMap.putAll(it)
             if (it.containsKey("proxy")) {
@@ -161,18 +176,17 @@ class AnalyzeUrl(
      */
     private fun analyzeJs() {
         var start = 0
-        val jsMatcher = AppPattern.JS_PATTERN.matcher(ruleUrl)
         var result = ruleUrl
-        while (jsMatcher.find()) {
-            if (jsMatcher.start() > start) {
-                ruleUrl.substring(start, jsMatcher.start()).trim().let {
+        for (m in AppPattern.JS_PATTERN.findAll(ruleUrl)) {
+            if (m.range.first > start) {
+                ruleUrl.substring(start, m.range.first).trim().let {
                     if (it.isNotEmpty()) {
                         result = it.replace("@result", result)
                     }
                 }
             }
-            result = evalJS(jsMatcher.group(2) ?: jsMatcher.group(1), result).toString()
-            start = jsMatcher.end()
+            result = evalJS(m.groupValues[2].ifEmpty { m.groupValues[1] }, result).toString()
+            start = m.range.last + 1
         }
         if (ruleUrl.length > start) {
             ruleUrl.substring(start).trim().let {
@@ -204,13 +218,12 @@ class AnalyzeUrl(
         }
         //page
         page?.let {
-            val matcher = pagePattern.matcher(ruleUrl)
-            while (matcher.find()) {
-                val pages = matcher.group(1)!!.split(",")
+            for (m in pagePattern.findAll(ruleUrl)) {
+                val pages = m.groupValues[1].split(",")
                 ruleUrl = if (page < pages.size) { //pages[pages.size - 1]等同于pages.last()
-                    ruleUrl.replace(matcher.group(), pages[page - 1].trim { it <= ' ' })
+                    ruleUrl.replace(m.value, pages[page - 1].trim { it <= ' ' })
                 } else {
-                    ruleUrl.replace(matcher.group(), pages.last().trim { it <= ' ' })
+                    ruleUrl.replace(m.value, pages.last().trim { it <= ' ' })
                 }
             }
         }
@@ -221,15 +234,15 @@ class AnalyzeUrl(
      */
     private fun analyzeUrl() {
         //replaceKeyPageJs已经替换掉额外内容，此处url是基础形式，可以直接切首个‘,’之前字符串。
-        val urlMatcher = paramPattern.matcher(ruleUrl)
+        val urlMatch = paramPattern.find(ruleUrl)
         val urlNoOption =
-            if (urlMatcher.find()) ruleUrl.substring(0, urlMatcher.start()) else ruleUrl
+            if (urlMatch != null) ruleUrl.substring(0, urlMatch.range.first) else ruleUrl
         url = NetworkUtils.getAbsoluteURL(baseUrl, urlNoOption)
         NetworkUtils.getBaseUrl(url)?.let {
             baseUrl = it
         }
-        if (urlNoOption.length != ruleUrl.length) {
-            val urlOptionStr = ruleUrl.substring(urlMatcher.end())
+        if (urlMatch != null) {
+            val urlOptionStr = ruleUrl.substring(urlMatch.range.last + 1)
             var urlOption = GSONStrict.fromJsonObject<UrlOption>(urlOptionStr).getOrNull()
             if (urlOption == null) {
                 urlOption = GSON.fromJsonObject<UrlOption>(urlOptionStr).getOrNull()
@@ -312,7 +325,7 @@ class AnalyzeUrl(
             if (NetworkUtils.encodedQuery(params)) {
                 return params
             }
-            return queryEncoder.encode(params, charset)
+            return encodeQueryParams(params, charset)
         }
         val len = params.length
         val sb = StringBuilder()
@@ -373,6 +386,10 @@ class AnalyzeUrl(
             bindings["key"] = key
             bindings["speakText"] = speakText
             bindings["speakSpeed"] = speakSpeed
+            bindings["currentToneID"] = currentToneID
+            bindings["currentSpeakerName"] = currentSpeakerName
+            bindings["currentEmotionName"] = currentEmotionName
+            bindings["currentEmotionTag"] = currentEmotionTag
             bindings["book"] = ruleData as? Book
             bindings["source"] = source
             bindings["result"] = result
@@ -421,7 +438,7 @@ class AnalyzeUrl(
         skipRateLimit: Boolean = false
     ): StrResponse {
         if (type != null) {
-            return StrResponse(url, HexUtil.encodeHexStr(getByteArrayAwait()))
+            return StrResponse(url, getByteArrayAwait().toHexString())
         }
         if (skipRateLimit) {
             return executeStrRequest(jsStr, sourceRegex, useWebView, isTest)
@@ -550,10 +567,13 @@ class AnalyzeUrl(
     /**
      * 访问网站,返回Response
      */
-    suspend fun getResponseAwait(): Response {
+    suspend fun getResponseAwait(): Response = getResponseAwait { }
+
+    /** 将实际 Call 的取消能力交给需要继续读取响应体的调用方。 */
+    suspend fun getResponseAwait(onCall: (Call) -> Unit): Response {
         concurrentRateLimiter.withLimit {
             setCookie()
-            val response = getClient().newCallResponse(retry) {
+            val response = getClient().newCallResponse(retry, onCall) {
                 addHeaders(headerMap)
                 when (method) {
                     RequestMethod.POST -> {
@@ -604,7 +624,7 @@ class AnalyzeUrl(
         if (readTimeout == null && callTimeout == null && dnsIp == null) {
             return client
         }
-        if (AppConfig.isCronet && dnsIp != null) {
+        if (cacheSettingsGateway.currentSettings.cronetEnabled && dnsIp != null) {
             customIp[urlNoQuery] = dnsIp!!
         }
         return client.newBuilder().run {
@@ -760,7 +780,7 @@ class AnalyzeUrl(
     }
 
     fun getUserAgent(): String {
-        return headerMap.get(UA_NAME, true) ?: AppConfig.userAgent
+        return headerMap.get(UA_NAME, true) ?: cacheSettingsGateway.currentSettings.userAgent
     }
 
     fun isPost(): Boolean {
@@ -776,10 +796,74 @@ class AnalyzeUrl(
     }
 
     companion object {
-        val paramPattern: Pattern = Pattern.compile("\\s*,\\s*(?=\\{)")
-        private val pagePattern = Pattern.compile("<(.*?)>")
-        private val queryEncoder =
-            RFC3986.UNRESERVED.orNew(PercentCodec.of("!$%&()*+,/:;=?@[\\]^`{|}"))
+        val paramPattern: Regex = Regex("\\s*,\\s*(?=\\{)")
+        private val pagePattern = Regex("<(.*?)>")
+
+        /** Inspect the supported URL rule syntax without executing source JavaScript. */
+        fun supportsPageSelection(rule: String?): Boolean {
+            if (rule.isNullOrBlank()) return false
+            var usesPage = false
+            val withoutScripts = AppPattern.JS_PATTERN.replace(rule) { match ->
+                val script = match.groupValues[2].ifEmpty { match.groupValues[1] }
+                usesPage = usesPage || referencesPage(script)
+                ""
+            }
+            val withoutExpressions = RuleAnalyzer(withoutScripts).innerRule("{{", "}}") {
+                usesPage = usesPage || referencesPage(it)
+                ""
+            }
+            return usesPage || pagePattern.findAll(withoutExpressions).any {
+                it.groupValues[1].contains(',')
+            }
+        }
+
+        private fun referencesPage(script: String): Boolean {
+            val environment = CompilerEnvirons().apply {
+                languageVersion = Context.VERSION_ES6
+            }
+            val root = try {
+                Parser(environment).parse(script, "page-selection", 1)
+            } catch (_: EvaluatorException) {
+                return false
+            }
+            var found = false
+            root.visit { node ->
+                if (node is Name && node.identifier == "page" && node.definingScope == null) {
+                    val parent = node.parent
+                    val isProperty = (parent is PropertyGet && parent.property === node) ||
+                        (parent is ObjectProperty && parent.left === node)
+                    if (!isProperty) found = true
+                }
+                !found
+            }
+            return found
+        }
+
+        private const val QUERY_HEX_UPPER = "0123456789ABCDEF"
+        private val queryEncoderSafeChars: BooleanArray = BooleanArray(128).apply {
+            for (c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~!$%&()*+,/:;=?@[\\]^`{|}") {
+                this[c.code] = true
+            }
+        }
+
+        private fun encodeQueryParams(str: String, charset: Charset): String {
+            val builder = StringBuilder(str.length)
+            for (c in str) {
+                if (c.code < 128 && queryEncoderSafeChars[c.code]) {
+                    builder.append(c)
+                } else {
+                    val bytes = c.toString().toByteArray(charset)
+                    for (b in bytes) {
+                        val v = b.toInt() and 0xFF
+                        builder.append('%')
+                        builder.append(QUERY_HEX_UPPER[v ushr 4])
+                        builder.append(QUERY_HEX_UPPER[v and 0x0F])
+                    }
+                }
+            }
+            return builder.toString()
+        }
+
         val customIp by lazy { ConcurrentHashMap<String, String>() }
         fun AnalyzeUrl.getMediaItem(): MediaItem {
             setCookie()

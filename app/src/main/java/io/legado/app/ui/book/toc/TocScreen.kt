@@ -1,6 +1,5 @@
 package io.legado.app.ui.book.toc
 
-import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -36,6 +35,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
@@ -53,8 +54,6 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -90,7 +89,6 @@ import io.legado.app.R
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.isLocal
-import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
 import io.legado.app.ui.replace.ReplaceEditRoute
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.adaptiveContentPaddingOnlyVertical
@@ -98,6 +96,7 @@ import io.legado.app.ui.theme.adaptiveHorizontalPadding
 import io.legado.app.ui.widget.components.ActionItem
 import io.legado.app.ui.widget.components.AppFloatingActionButtonMenu
 import io.legado.app.ui.widget.components.AppScaffold
+import io.legado.app.ui.widget.components.ChapterStatusIcons
 import io.legado.app.ui.widget.components.CollapsibleHeader
 import io.legado.app.ui.widget.components.EmptyMessage
 import io.legado.app.ui.widget.components.FabMenuItem
@@ -108,18 +107,21 @@ import io.legado.app.ui.widget.components.button.series.SmallToggleButton
 import io.legado.app.ui.widget.components.button.series.ToggleStyle
 import io.legado.app.ui.widget.components.card.NormalCard
 import io.legado.app.ui.widget.components.card.TextCard
-import io.legado.app.ui.widget.components.divider.PillDivider
-import io.legado.app.ui.widget.components.divider.PillHeaderDivider
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import io.legado.app.ui.widget.components.menu.AppActionMenu
+import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
 import io.legado.app.ui.widget.components.list.TopFloatingStickyItem
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.progressIndicator.AppContainedLoadingIndicator
 import io.legado.app.ui.widget.components.progressIndicator.AppLinearProgressIndicator
 import io.legado.app.ui.widget.components.tabRow.AppTabRow
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.topbar.DynamicTopAppBar
 import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -127,6 +129,53 @@ import org.koin.androidx.compose.koinViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** 卷管理菜单的稳定 ID：两条整卷命令 + 每个卷一条跳转项。 */
+private enum class VolumeMenuAction(val id: String) {
+    ExpandAll("expand_all_volumes"),
+    CollapseAll("collapse_all_volumes"),
+}
+
+private const val VolumeJumpIdPrefix = "jump_volume_"
+
+/**
+ * 卷管理菜单：整卷命令一组，卷跳转项一组（组间自动补分段线）。
+ *
+ * @param volumes 卷标题与它在 `state.items` 中的下标；跳转按下标滚动。
+ */
+@Composable
+private fun volumeMenuGroups(volumes: List<Pair<Int, String>>): ImmutableList<AppActionGroup> {
+    val groups = mutableListOf(
+        AppActionGroup(
+            id = "toc_volume_commands",
+            actions = persistentListOf(
+                AppAction(VolumeMenuAction.ExpandAll.id, stringResource(R.string.expand_volume)),
+                AppAction(VolumeMenuAction.CollapseAll.id, stringResource(R.string.coll_volume)),
+            ),
+        ),
+    )
+    if (volumes.isNotEmpty()) {
+        groups += AppActionGroup(
+            id = "toc_volume_jump",
+            actions = volumes.map { (index, title) ->
+                AppAction(id = "$VolumeJumpIdPrefix$index", label = title)
+            }.toImmutableList(),
+        )
+    }
+    return groups.toImmutableList()
+}
+
+private fun volumeMenuActionFor(
+    id: String,
+    onIntent: (TocIntent) -> Unit,
+    onJump: (Int) -> Unit,
+) {
+    when (id) {
+        VolumeMenuAction.ExpandAll.id -> onIntent(TocIntent.ExpandAllVolumes)
+        VolumeMenuAction.CollapseAll.id -> onIntent(TocIntent.CollapseAllVolumes)
+        else -> id.removePrefix(VolumeJumpIdPrefix).toIntOrNull()?.let(onJump)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -138,6 +187,11 @@ fun TocRouteScreen(
     onChapterClick: (Int) -> Unit,
     onOpenReplaceRule: (ReplaceEditRoute?) -> Unit,
     onBookmarkClick: (chapterIndex: Int, chapterPos: Int) -> Unit,
+    /**
+     * 「本地目录规则」入口：宿主导航到规则列表的选择模式，选好后由宿主的
+     * `ConsumeBookPageResult` 回灌 `TocIntent.SaveTocRegex`。
+     */
+    onPickLocalTocRule: (String?) -> Unit,
 ) {
     val state by viewModel.screenState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -146,15 +200,6 @@ fun TocRouteScreen(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
         uri?.let { viewModel.onIntent(TocIntent.ExportBookmarks(it, pendingExportMarkdown)) }
-    }
-    val tocRegexLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            viewModel.onIntent(
-                TocIntent.SaveTocRegex(result.data?.getStringExtra("tocRegex").orEmpty())
-            )
-        }
     }
     LaunchedEffect(bookUrl) {
         bookUrl?.let { viewModel.onIntent(TocIntent.LoadBook(it)) }
@@ -174,11 +219,7 @@ fun TocRouteScreen(
         onChapterClick = onChapterClick,
         onOpenReplaceRule = onOpenReplaceRule,
         onBookmarkClick = onBookmarkClick,
-        onEditLocalTocRule = { regex ->
-            tocRegexLauncher.launch(
-                Intent(context, TxtTocRuleActivity::class.java).putExtra("tocRegex", regex)
-            )
-        },
+        onEditLocalTocRule = onPickLocalTocRule,
         onExportBookmarks = { isMarkdown, fileName ->
             pendingExportMarkdown = isMarkdown
             exportLauncher.launch(fileName)
@@ -234,6 +275,8 @@ fun TocScreen(
     val invertSelectionText = stringResource(R.string.invert_selection)
     val selectFollowingText = stringResource(R.string.select_following)
     val addBookmarkText = stringResource(R.string.bookmark_add)
+    val deleteAssignmentText = stringResource(R.string.cast_assignment_delete)
+    val deleteAudioText = stringResource(R.string.read_aloud_audio_download_delete)
     val bookmarkDefaultFileName = stringResource(R.string.bookmark)
 
     val topBarTitle = remember(
@@ -332,7 +375,9 @@ fun TocScreen(
         state.selectedIds,
         invertSelectionText,
         selectFollowingText,
-        addBookmarkText
+        addBookmarkText,
+        deleteAssignmentText,
+        deleteAudioText
     ) {
         listOf(
             ActionItem(
@@ -349,6 +394,16 @@ fun TocScreen(
                 text = addBookmarkText,
                 icon = Icons.Default.BookmarkAdd,
                 onClick = { onIntent(TocIntent.AddBookmarksForSelected) }
+            ),
+            ActionItem(
+                text = deleteAssignmentText,
+                icon = Icons.Default.Groups,
+                onClick = { onIntent(TocIntent.DeleteAssignmentsForSelected) }
+            ),
+            ActionItem(
+                text = deleteAudioText,
+                icon = Icons.Default.Download,
+                onClick = { onIntent(TocIntent.DeleteAudioDownloadsForSelected) }
             )
         )
     }
@@ -357,7 +412,7 @@ fun TocScreen(
 
     LaunchedEffect(state.items, book) {
         if (!hasAutoScrolled && state.items.isNotEmpty() && book != null) {
-            val durIndex = book?.durChapterIndex ?: -1
+            val durIndex = book.durChapterIndex
             val targetIndex = state.items.indexOfFirst { it.id == durIndex || it.isDur }
             if (targetIndex != -1) {
                 delay(100) 
@@ -418,113 +473,115 @@ fun TocScreen(
                 onSearchQueryChange = { onIntent(TocIntent.SetSearchQuery(it)) },
                 searchPlaceholder = stringResource(R.string.search_chapters),
                 onClearSelection = { onIntent(TocIntent.ClearSelection) },
-                dropDownMenuContent = { dismiss ->
-                    when (pagerState.currentPage) {
-                        0 -> {
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.use_replace_rule),
-                                isSelected = useReplace,
-                                onClick = {
-                                    dismiss()
-                                    onIntent(TocIntent.ToggleUseReplace)
-                                }
+                menuGroups = if (pagerState.currentPage == 0) {
+                    buildList {
+                        add(
+                            AppActionGroup(
+                                id = "toc_display",
+                                actions = persistentListOf(
+                                    AppAction(
+                                        TocMenuAction.UseReplace.id,
+                                        stringResource(TocMenuAction.UseReplace.labelRes),
+                                        selected = useReplace,
+                                    ),
+                                    AppAction(
+                                        TocMenuAction.ShowWordCount.id,
+                                        stringResource(TocMenuAction.ShowWordCount.labelRes),
+                                        selected = showWordCount,
+                                    ),
+                                    AppAction(
+                                        TocMenuAction.ReverseToc.id,
+                                        stringResource(TocMenuAction.ReverseToc.labelRes),
+                                    ),
+                                    AppAction(
+                                        TocMenuAction.UpdateToc.id,
+                                        stringResource(TocMenuAction.UpdateToc.labelRes),
+                                    ),
+                                ),
                             )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.show_word_count),
-                                isSelected = showWordCount,
-                                onClick = {
-                                    dismiss()
-                                    onIntent(TocIntent.ToggleShowWordCount)
-                                }
+                        )
+                        add(
+                            AppActionGroup(
+                                id = "toc_replace",
+                                actions = persistentListOf(
+                                    AppAction(
+                                        TocMenuAction.ReplaceRule.id,
+                                        stringResource(TocMenuAction.ReplaceRule.labelRes),
+                                    ),
+                                    AppAction(
+                                        TocMenuAction.AddReplaceRule.id,
+                                        stringResource(TocMenuAction.AddReplaceRule.labelRes),
+                                    ),
+                                ),
                             )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.reverse_toc),
-                                onClick = {
-                                    dismiss()
-                                    onIntent(TocIntent.ReverseToc)
-                                }
-                            )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.update_toc),
-                                onClick = {
-                                    dismiss()
-                                    onIntent(TocIntent.UpdateToc)
-                                }
-                            )
-                            PillDivider()
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.replace_rule_title),
-                                onClick = {
-                                    onOpenReplaceRule(null)
-                                    dismiss()
-                                }
-                            )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.add_replace_rule),
-                                onClick = {
-                                    val scopes = mutableListOf<String>()
-                                    book?.name?.let { scopes.add(it) }
-                                    book?.origin?.let { scopes.add(it) }
-
-                                    val editRoute = ReplaceEditRoute(
-                                        id = -1,
-                                        pattern = "",
-                                        scope = scopes.joinToString(";"),
-                                        isScopeTitle = true,
-                                        isScopeContent = false
-                                    )
-                                    onOpenReplaceRule(editRoute)
-                                    dismiss()
-                                }
-                            )
-                            if (book?.isLocal == true) {
-                                PillHeaderDivider(title = stringResource(R.string.local_book_options))
-                                RoundDropdownMenuItem(
-                                    text = stringResource(R.string.local_book_toc_rule),
-                                    onClick = {
-                                        onEditLocalTocRule(book?.tocUrl)
-                                        dismiss()
-                                    }
+                        )
+                        // 原 PillHeaderDivider(local_book_options) 按口径降级为组间纯分段线。
+                        if (book?.isLocal == true) {
+                            add(
+                                AppActionGroup(
+                                    id = "toc_local_book",
+                                    actions = persistentListOf(
+                                        AppAction(
+                                            TocMenuAction.LocalTocRule.id,
+                                            stringResource(TocMenuAction.LocalTocRule.labelRes),
+                                        ),
+                                        AppAction(
+                                            TocMenuAction.SplitLongChapters.id,
+                                            stringResource(TocMenuAction.SplitLongChapters.labelRes),
+                                            selected = uiState.isSplitLongChapter,
+                                        ),
+                                    ),
                                 )
-                                RoundDropdownMenuItem(
-                                    text = stringResource(R.string.split_long_chapters),
-                                    isSelected = uiState.isSplitLongChapter,
-                                    onClick = {
-                                        onIntent(TocIntent.ToggleSplitLongChapter)
-                                        dismiss()
-                                    }
-                                )
-                            }
-                        }
-
-                        else -> {
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.export_bookmarks_json),
-                                onClick = {
-                                    val dateFormat = SimpleDateFormat(
-                                        "yyyyMMdd_HHmm",
-                                        Locale.getDefault()
-                                    ).format(Date())
-                                    val initialName =
-                                        "${book?.name ?: bookmarkDefaultFileName}_$dateFormat.json"
-                                    onExportBookmarks(false, initialName)
-                                    dismiss()
-                                }
-                            )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.export_bookmarks_markdown),
-                                onClick = {
-                                    val dateFormat = SimpleDateFormat(
-                                        "yyyyMMdd_HHmm",
-                                        Locale.getDefault()
-                                    ).format(Date())
-                                    val initialName =
-                                        "${book?.name ?: bookmarkDefaultFileName}_$dateFormat.md"
-                                    onExportBookmarks(true, initialName)
-                                    dismiss()
-                                }
                             )
                         }
+                    }.toImmutableList()
+                } else {
+                    persistentListOf(
+                        AppActionGroup(
+                            id = "toc_export",
+                            actions = persistentListOf(
+                                AppAction(
+                                    TocMenuAction.ExportBookmarksJson.id,
+                                    stringResource(TocMenuAction.ExportBookmarksJson.labelRes),
+                                ),
+                                AppAction(
+                                    TocMenuAction.ExportBookmarksMarkdown.id,
+                                    stringResource(TocMenuAction.ExportBookmarksMarkdown.labelRes),
+                                ),
+                            ),
+                        )
+                    )
+                },
+                onMenuAction = { id ->
+                    when (val behavior = tocMenuBehaviorFor(id)) {
+                        is TocMenuBehavior.Dispatch -> onIntent(behavior.intent)
+                        TocMenuBehavior.OpenReplaceRuleList -> onOpenReplaceRule(null)
+                        TocMenuBehavior.OpenNewReplaceRule -> {
+                            val scopes = mutableListOf<String>()
+                            book?.name?.let { scopes.add(it) }
+                            book?.origin?.let { scopes.add(it) }
+                            onOpenReplaceRule(
+                                ReplaceEditRoute(
+                                    id = -1,
+                                    pattern = "",
+                                    scope = scopes.joinToString(";"),
+                                    isScopeTitle = true,
+                                    isScopeContent = false,
+                                )
+                            )
+                        }
+                        TocMenuBehavior.EditLocalTocRule -> onEditLocalTocRule(book?.tocUrl)
+                        is TocMenuBehavior.ExportBookmarks -> {
+                            val dateFormat = SimpleDateFormat(
+                                "yyyyMMdd_HHmm",
+                                Locale.getDefault()
+                            ).format(Date())
+                            val extension = if (behavior.isMarkdown) "md" else "json"
+                            val initialName =
+                                "${book?.name ?: bookmarkDefaultFileName}_$dateFormat.$extension"
+                            onExportBookmarks(behavior.isMarkdown, initialName)
+                        }
+                        null -> Unit
                     }
                 },
                 bottomContent = {
@@ -558,47 +615,36 @@ fun TocScreen(
                                     icon = Icons.AutoMirrored.Filled.FormatListBulleted,
                                     contentDescription = stringResource(R.string.volume_management)
                                 )
-                                RoundDropdownMenu(
-                                    expanded = showVolumeMenu,
-                                    onDismissRequest = { showVolumeMenu = false }
-                                ) {
-                                    RoundDropdownMenuItem(
-                                        text = stringResource(R.string.expand_volume),
-                                        onClick = {
-                                            onIntent(TocIntent.ExpandAllVolumes); showVolumeMenu = false
-                                        }
-                                    )
-                                    RoundDropdownMenuItem(
-                                        text = stringResource(R.string.coll_volume),
-                                        onClick = {
-                                            onIntent(TocIntent.CollapseAllVolumes); showVolumeMenu = false
-                                        }
-                                    )
-
-                                    val volumeItems = remember(state.items) {
-                                        state.items.filter { it.isVolume && it.tocLevel == 0 }
-                                    }
-                                    if (volumeItems.isNotEmpty()) {
-                                        PillHeaderDivider(title = stringResource(R.string.quick_jump))
-                                        volumeItems.forEach { uiItem ->
-                                            RoundDropdownMenuItem(
-                                                text = uiItem.title,
-                                                onClick = {
-                                                    scope.launch {
-                                                        val targetIndex =
-                                                            state.items.indexOf(uiItem)
-                                                        if (targetIndex != -1) {
-                                                            listState.animateScrollToItem(
-                                                                index = targetIndex
-                                                            )
-                                                        }
-                                                    }
-                                                    showVolumeMenu = false
+                                // 卷列表取代原「快速跳转」标题：标题文字按口径不再渲染，
+                                // 卷项单独成组，组间自动补分段线。
+                                AppActionMenu(
+                                    groups = volumeMenuGroups(
+                                        volumes = remember(state.items) {
+                                            state.items.mapIndexedNotNull { index, item ->
+                                                if (item.isVolume && item.tocLevel == 0) {
+                                                    index to item.title
+                                                } else {
+                                                    null
                                                 }
-                                            )
-                                        }
-                                    }
-                                }
+                                            }
+                                        },
+                                    ),
+                                    onAction = { id ->
+                                        volumeMenuActionFor(
+                                            id,
+                                            onIntent = onIntent,
+                                            onJump = { targetIndex ->
+                                                scope.launch {
+                                                    listState.animateScrollToItem(targetIndex)
+                                                }
+                                            },
+                                        )
+                                    },
+                                    modifier = Modifier.matchParentSize(),
+                                    embeddedExpanded = showVolumeMenu,
+                                    onDismissRequest = { showVolumeMenu = false },
+                                    trigger = {},
+                                )
                             }
                         }
                     }
@@ -615,9 +661,9 @@ fun TocScreen(
                 visible = shouldShowFab,
                 focusRequester = focusRequester
             )
-        }
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize()) {
+        },
+        // 多选栏是页面级浮层：必须画在正文采样源之外，否则 COUI 玻璃会采样到自己上（native 闪退）。
+        overlay = {
             AnimatedVisibility(
                 visible = isSelectionMode,
                 modifier = Modifier
@@ -642,7 +688,9 @@ fun TocScreen(
                     secondaryActions = selectionSecondaryActions
                 )
             }
-
+        }
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize()) {
             HorizontalPager(state = pagerState) { page ->
                 when (page) {
                     0 -> ChapterListContent(
@@ -858,6 +906,13 @@ fun ChapterItem(
     val downloadingDescription = stringResource(R.string.a11y_downloading)
     val downloadFailedDescription = stringResource(R.string.a11y_download_failed)
     val notDownloadedDescription = stringResource(R.string.a11y_not_downloaded)
+    val assignmentStateDescription = stringResource(R.string.cast_assignment_state)
+    val audioDownloadStateDescription = when (item.audioDownloadState) {
+        TocAudioDownloadState.None -> null
+        TocAudioDownloadState.Complete -> stringResource(R.string.read_aloud_audio_download_state)
+        TocAudioDownloadState.Partial -> stringResource(R.string.read_aloud_audio_download_partial_state)
+        TocAudioDownloadState.Unverified -> stringResource(R.string.read_aloud_audio_download_unverified_state)
+    }
     val wordCountDescription = item.wordCount?.let {
         stringResource(R.string.a11y_word_count, it)
     }
@@ -875,6 +930,8 @@ fun ChapterItem(
         if (item.isVip && !item.isPay) add(lockedDescription)
         if (showWordCount) wordCountDescription?.let(::add)
         downloadStateDescription?.let(::add)
+        if (item.hasCastAssignment) add(assignmentStateDescription)
+        audioDownloadStateDescription?.let(::add)
     }.joinToString(", ")
     val canDownload = item.downloadState == DownloadState.NONE ||
             item.downloadState == DownloadState.ERROR
@@ -909,7 +966,7 @@ fun ChapterItem(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (item.isVip && !item.isPay) {
-                        Icon(
+                        AppIcon(
                             imageVector = Icons.Default.Lock,
                             contentDescription = null,
                             tint = LegadoTheme.colorScheme.error,
@@ -948,12 +1005,19 @@ fun ChapterItem(
                     }
                 }
 
+            ChapterStatusIcons(
+                item = item,
+                iconSize = 16.dp,
+                spacing = 4.dp,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+
             if (showStatusIcon) {
                 Box(
                     modifier = Modifier
                         .padding(start = 8.dp)
                         .wrapContentSize()
-                        .clip(MaterialTheme.shapes.medium)
+                        .clip(RoundedCornerShape(12.dp))
                         .then(
                             if (canDownload) {
                                 Modifier
@@ -995,7 +1059,7 @@ fun BookmarkListContent(
 
     LaunchedEffect(bookmarks, book?.durChapterIndex) {
         if (bookmarks.isNotEmpty() && book != null) {
-            val durIndex = book!!.durChapterIndex
+            val durIndex = book.durChapterIndex
             var scrollPos = 0
             for ((index, bookmark) in bookmarks.withIndex()) {
                 if (bookmark.chapterIndex >= durIndex) break
@@ -1179,7 +1243,7 @@ private fun StatusIcon(
             }
 
             "DUR" -> {
-                Icon(
+                AppIcon(
                     imageVector = Icons.Rounded.LocationOn,
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
@@ -1211,7 +1275,7 @@ private fun StatusIcon(
             }
 
             "SUCCESS_ICON" -> {
-                Icon(
+                AppIcon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
@@ -1220,7 +1284,7 @@ private fun StatusIcon(
             }
 
             "ERROR" -> {
-                Icon(
+                AppIcon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
@@ -1229,7 +1293,7 @@ private fun StatusIcon(
             }
 
             else -> {
-                Icon(
+                AppIcon(
                     imageVector = Icons.Outlined.DownloadForOffline,
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),

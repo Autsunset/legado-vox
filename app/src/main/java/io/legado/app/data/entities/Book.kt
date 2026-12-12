@@ -62,6 +62,13 @@ data class Book(
     override var kind: String? = null,
     // 分类信息(用户修改)
     var customTag: String? = null,
+    // 所属收纳系列名，null 表示未收纳。同一系列的书共享这个值，是书架折叠收纳的唯一归属键；
+    // 用名字而不是单独建表，是为了让 bookshelf.json 备份/恢复天然带着系列结构。
+    // 必须可空：Gson 恢复旧备份时缺这个字段会写入 null，非空类型会在 Room 插入时崩掉。
+    var seriesId: String? = null,
+    // 系列内卷序（从 0 开始，仅 seriesId 非空时有意义）
+    @ColumnInfo(defaultValue = "0")
+    var seriesOrder: Int = 0,
     // 封面Url(书源获取)
     var coverUrl: String? = null,
     // 封面Url(用户修改)
@@ -79,6 +86,14 @@ data class Book(
     // 自定义分组索引号
     @ColumnInfo(defaultValue = "0")
     var group: Long = 0,
+    // 单独标记为私密书籍（与所属分组无关；私密判定 = 本标记 ∪ 所属私密分组）
+    //
+    // 关于备份：这个字段会随 bookshelf.json 明文进本地/云备份（Gson 不认 @Transient）。
+    // 这是刻意的——书架备份本来就含书名、作者、简介，私密标记只是书架结构的一部分，
+    // 单独把它剔出去会导致恢复后"哪些书是私密"丢失、反而把内容暴露在公开书架上。
+    // 真正的敏感信息（本地密码及其派生凭据）另有排除规则，见 BackupConfig。
+    @ColumnInfo(defaultValue = "0")
+    var isPrivate: Boolean = false,
     // 最新章节标题
     var latestChapterTitle: String? = null,
     // 最新章节标题更新时间
@@ -109,6 +124,9 @@ data class Book(
     // 刷新书架时更新书籍信息
     @ColumnInfo(defaultValue = "1")
     var canUpdate: Boolean = true,
+    // 单独为本书关闭阅读记录：为 true 时只有这本书不写入阅读会话（全局开关见 LocalPreferences.ENABLE_READ_RECORD）
+    @ColumnInfo(defaultValue = "0")
+    var disableReadRecord: Boolean = false,
     // 手动排序
     @ColumnInfo(defaultValue = "0")
     var order: Int = 0,
@@ -132,6 +150,7 @@ data class Book(
         intro = intro?.take(5000)
         listIntro = listIntro?.take(5000)
         customTag = customTag?.take(1000)
+        seriesId = seriesId?.take(200)
         customIntro = customIntro?.take(5000)
         remark = remark?.take(1000)
         latestChapterTitle = latestChapterTitle?.take(200)
@@ -191,6 +210,42 @@ data class Book(
             }
             return readConfig!!
         }
+
+    // 音频片头（秒）的 setter 和 getter
+    fun setOpenCredits(openCredits: Int) {
+        config.openCredits = openCredits
+    }
+
+    fun getOpenCredits(): Int {
+        return config.openCredits
+    }
+
+    // 音频片尾（秒）的 setter 和 getter
+    fun setCloseCredits(closeCredits: Int) {
+        config.closeCredits = closeCredits
+    }
+
+    fun getCloseCredits(): Int {
+        return config.closeCredits
+    }
+
+    // 音频播放模式 的 setter 和 getter
+    fun setPlayMode(playMode: Int) {
+        config.playMode = playMode
+    }
+
+    fun getPlayMode(): Int {
+        return config.playMode
+    }
+
+    // 音频增益（mB） 的 setter 和 getter
+    fun setAudioGain(audioGain: Int) {
+        config.audioGain = audioGain
+    }
+
+    fun getAudioGain(): Int {
+        return config.audioGain
+    }
 
     fun setReverseToc(reverseToc: Boolean) {
         config.reverseToc = reverseToc
@@ -378,7 +433,10 @@ data class Book(
         newBook.customCoverUrl = customCoverUrl
         newBook.customIntro = customIntro
         newBook.customTag = customTag
+        newBook.seriesId = seriesId
+        newBook.seriesOrder = seriesOrder
         newBook.canUpdate = canUpdate
+        newBook.disableReadRecord = disableReadRecord
         if (config.fixedType) {
             newBook.type = type
         }
@@ -447,7 +505,12 @@ data class Book(
 
         var fixedType: Boolean = false, // 固定书籍类型,不随书源更新
 
-        var translationMode: Boolean = false // 是否启用翻译阅读模式
+        var translationMode: Boolean = false, // 是否启用翻译阅读模式
+
+        var openCredits: Int = 0,    // 音频片头（秒）
+        var closeCredits: Int = 0,   // 音频片尾（秒）
+        var playMode: Int = 0,       // 音频播放模式
+        var audioGain: Int = 0       // 音频增益（mB，-6000..6000）
 
     ) : Parcelable
 

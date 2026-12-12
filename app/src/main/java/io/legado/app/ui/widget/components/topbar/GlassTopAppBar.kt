@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -19,10 +17,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.LocalHazeState
-import io.legado.app.ui.theme.ThemeResolver
+import io.legado.app.ui.theme.MiuixBlurredTopBar
 import io.legado.app.ui.theme.responsiveHazeEffect
+import io.legado.app.ui.widget.components.coui.AppCouiTopBar
+import io.legado.app.ui.widget.components.mochi.AppMochiTitleBar
 import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixTopAppBar
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -30,67 +31,76 @@ import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixTopAppBar
 fun GlassTopAppBar(
     title: String,
     modifier: Modifier = Modifier,
-    navigationIcon: @Composable () -> Unit = {},
+    navigationIcon: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val hazeState = LocalHazeState.current
     val composeEngine = LegadoTheme.composeEngine
-    val isMiuix = ThemeResolver.isMiuixEngine(composeEngine)
-
-    val containerColor = if (!isMiuix) {
-        GlassTopAppBarDefaults.containerColor()
-    } else {
-        GlassTopAppBarDefaults.getMiuixAppBarColor()
-    }
-
-    val finalModifier = if (hazeState != null) {
-        modifier
-            .background(color = containerColor)
-            .responsiveHazeEffect(state = hazeState)
-    } else {
-        modifier.background(color = containerColor)
-    }
-
-    Column(modifier = finalModifier) {
-        if (isMiuix) {
-            // Reserve constant status-bar space (ignoring visibility) like
-            // Material3's TopAppBar, so content doesn't reflow when the status
-            // bar is re-shown (e.g. returning from a reader that hid it).
-            MiuixTopAppBar(
-                modifier = Modifier.windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility),
-                title = title,
+    if (composeEngine == ComposeEngine.Oxygen) {
+        io.oxygenx.material3.ProvideMaterial3Content {
+            io.oxygenx.ui.navigation.TopAppBar(
+                title = { io.legado.app.ui.widget.components.text.AppText(title) },
+                modifier = modifier.windowInsetsPadding(TopAppBarDefaults.windowInsets),
                 navigationIcon = navigationIcon,
-                actions = {
-                    TopBarActionsRow(
-                        modifier = Modifier.padding(end = miuixTopBarActionsEndPadding())
-                    ) { actions() }
-                },
-                color = Color.Transparent,
-                defaultWindowInsetsPadding = false,
-                navigationIconPadding = miuixTopBarSlotPadding(),
-                actionIconPadding = miuixTopBarSlotPadding(),
-            )
-        } else {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                },
-                navigationIcon = navigationIcon,
-                actions = {
-                    Box(modifier = Modifier.padding(end = 12.dp)) {
-                        TopBarActionsRow { actions() }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent
-                )
+                actions = actions,
             )
         }
+        return
+    }
+    if (composeEngine == ComposeEngine.Coui) {
+        AppCouiTopBar(title, modifier, navigationIcon ?: {}, actions)
+        return
+    }
+    if (composeEngine == ComposeEngine.Mochi) {
+        AppMochiTitleBar(title, modifier, navigationIcon = navigationIcon ?: {}, actions = actions)
+        return
+    }
+    if (composeEngine == ComposeEngine.Miuix) {
+        val contentModifier = Modifier.windowInsetsPadding(TopAppBarDefaults.windowInsets)
+        MiuixNativeTopBar(
+            title = title,
+            modifier = modifier,
+            contentModifier = contentModifier,
+            navigationIcon = navigationIcon ?: {},
+            actions = actions,
+        ) {
+            MiuixBlurredTopBar(modifier.background(GlassTopAppBarDefaults.getMiuixAppBarColor())) {
+                MiuixTopAppBar(
+                    modifier = contentModifier,
+                    title = title,
+                    navigationIcon = navigationIcon ?: {},
+                    actions = actions,
+                    color = Color.Transparent,
+                    defaultWindowInsetsPadding = false,
+                )
+            }
+        }
+        return
+    }
+
+    val background = modifier.background(color = GlassTopAppBarDefaults.containerColor())
+    val finalModifier = hazeState?.let { background.responsiveHazeEffect(state = it) } ?: background
+
+    Column(modifier = finalModifier) {
+        TopAppBar(
+            title = {
+                Text(
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            navigationIcon = navigationIcon ?: {},
+            actions = {
+                Box(modifier = Modifier.padding(end = 12.dp)) {
+                    TopBarActionsRow { actions() }
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = Color.Transparent,
+                scrolledContainerColor = Color.Transparent
+            )
+        )
     }
 }

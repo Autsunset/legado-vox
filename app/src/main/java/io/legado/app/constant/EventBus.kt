@@ -21,8 +21,6 @@ object EventBus {
     const val UP_DOWNLOAD = "upDownload"
     const val UP_DOWNLOAD_STATE = "upDownloadState"
     const val SAVE_CONTENT = "saveContent"
-    const val CHECK_SOURCE = "checkSource"
-    const val CHECK_SOURCE_DONE = "checkSourceDone"
     const val TIP_COLOR = "tipColor"
     const val SOURCE_CHANGED = "sourceChanged"
     const val SEARCH_RESULT = "searchResult"
@@ -38,4 +36,7 @@ object EventBus {
     const val UP_TOC = "upToc"
 
     const val UP_ALL_BOOK_TOC = "upAllBookToc"
+
+    /** 局域网请求被本地网络保护拦下，宿主应申请本地网络权限。 */
+    const val LOCAL_NETWORK_PERMISSION_REQUIRED = "localNetworkPermissionRequired"
 }

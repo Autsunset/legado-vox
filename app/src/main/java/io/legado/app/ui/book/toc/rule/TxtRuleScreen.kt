@@ -45,7 +45,9 @@ import io.legado.app.ui.widget.components.importComponents.BaseImportUiState
 import io.legado.app.ui.widget.components.importComponents.BatchImportDialog
 import io.legado.app.ui.widget.components.importComponents.SourceInputDialog
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import kotlinx.collections.immutable.persistentListOf
 import io.legado.app.ui.widget.components.rules.RuleEditFields
 import io.legado.app.ui.widget.components.rules.RuleEditSheet
 import io.legado.app.ui.widget.components.rules.RuleListScaffold
@@ -56,7 +58,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.koin.androidx.compose.koinViewModel
 import sh.calvin.reorderable.rememberReorderableLazyListState
-import java.util.regex.Pattern
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -305,16 +306,14 @@ fun TxtRuleScreen(
         },
         showTestButton = true,
         onTest = { rule, example ->
-            val pattern = Pattern.compile(rule, Pattern.MULTILINE)
+            val regex = Regex(rule, RegexOption.MULTILINE)
             withContext(Dispatchers.Default) {
                 val normalized = example.replace("\r\n", "\n").replace("\r", "\n")
                 val lines = normalized.lines()
                 val fullText = "\n$normalized"
-                val matcher = pattern.matcher(fullText)
-                val matchRanges = mutableListOf<IntRange>()
-                while (matcher.find()) {
-                    matchRanges.add(matcher.start()..matcher.end())
-                }
+                val matchRanges = regex.findAll(fullText)
+                    .map { it.range.first..it.range.last + 1 }
+                    .toMutableList()
                 var offset = 1
                 lines.map { line ->
                     val lineStart = offset
@@ -370,16 +369,21 @@ fun TxtRuleScreen(
             showEditSheet = true
         },
         snackbarHostState = snackbarHostState,
-        dropDownMenuContent = { dismiss ->
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.import_str),
-                onClick = { showImportSheet = true; dismiss() }
-            )
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.import_built_in_rules),
-                onClick = { onIntent(TxtTocRuleIntent.ImportBuiltInRules); dismiss() }
-            )
-        }
+        menuGroups = persistentListOf(
+            AppActionGroup(
+                id = "txt_toc_rule_import",
+                actions = persistentListOf(
+                    AppAction("import", stringResource(R.string.import_str)),
+                    AppAction("import_built_in", stringResource(R.string.import_built_in_rules)),
+                ),
+            ),
+        ),
+        onMenuAction = { id ->
+            when (id) {
+                "import" -> showImportSheet = true
+                "import_built_in" -> onIntent(TxtTocRuleIntent.ImportBuiltInRules)
+            }
+        },
     ) { paddingValues ->
         Box(
             modifier = Modifier

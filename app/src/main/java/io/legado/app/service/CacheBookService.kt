@@ -10,6 +10,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
 import io.legado.app.data.appDb
+import io.legado.app.domain.gateway.DownloadCacheSettingsGateway
 import io.legado.app.help.book.update
 import io.legado.app.model.CacheBook
 import io.legado.app.model.CacheBookModel
@@ -18,7 +19,6 @@ import io.legado.app.model.cache.CacheDownloadRequest
 import io.legado.app.model.cache.CacheDownloadSource
 import io.legado.app.model.cache.ChapterSelection
 import io.legado.app.model.webBook.WebBook
-import io.legado.app.ui.config.otherConfig.OtherConfig
 import io.legado.app.ui.main.MainActivity
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.activityPendingIntent
@@ -37,6 +37,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.koin.core.context.GlobalContext
 import splitties.init.appCtx
 import splitties.systemservices.notificationManager
 import java.util.concurrent.ConcurrentHashMap
@@ -54,11 +55,18 @@ class CacheBookService : BaseService() {
         private const val MAX_IDLE_SPIN_MS = 60_000L
 
         @Volatile
+        private var activeService: CacheBookService? = null
+
+        internal fun isAdmittingForRecovery(bookUrl: String): Boolean =
+            activeService?.hasAdmissionForBook(bookUrl) == true
+
+        @Volatile
         var isRun = false
             private set
     }
 
-    private val threadCount = OtherConfig.cacheBookThreadCount.coerceIn(1, CacheBook.maxDownloadConcurrency)
+    private val cacheSettingsGateway get() = GlobalContext.get().get<DownloadCacheSettingsGateway>()
+    private val threadCount = cacheSettingsGateway.currentSettings.cacheBookThreadCount.coerceIn(1, CacheBook.maxDownloadConcurrency)
     // 显式离线缓存：书籍级 FIFO，同时只准入一本；单书内仍用 threadCount 并发章节
     private val maxActiveBookCount = 1
     private val admissionQueue = CacheDownloadAdmissionQueue(maxActiveBookCount)
@@ -107,6 +115,7 @@ class CacheBookService : BaseService() {
             cachePool.close()
         }
         cachePool = Executors.newFixedThreadPool(min(threadCount, AppConst.MAX_THREAD)).asCoroutineDispatcher()
+        activeService = this
         isRun = true
         lifecycleScope.launch(Dispatchers.IO) {
             while (currentCoroutineContext().isActive) {
@@ -186,6 +195,7 @@ class CacheBookService : BaseService() {
     }
 
     override fun onDestroy() {
+        if (activeService === this) activeService = null
         isRun = false
         if (::cachePool.isInitialized) {
             cachePool.close()
@@ -419,6 +429,10 @@ class CacheBookService : BaseService() {
                 addAll(admittingBookUrls)
             }
         }
+    }
+
+    private fun hasAdmissionForBook(bookUrl: String): Boolean = synchronized(admissionQueue) {
+        admissionQueue.containsBook(bookUrl) || synchronized(admissionLock) { bookUrl in admittingBookUrls }
     }
 
     private fun hasPendingDownloadRequests(): Boolean {

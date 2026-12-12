@@ -9,6 +9,7 @@ data class MainUiState(
     val destinations: ImmutableList<MainDestination> = MainDestination.mainDestinations,
     val defaultHomePage: String = "bookshelf",
     val showBottomView: Boolean = true,
+    val usePagerTopBar: Boolean = false,
     val useFloatingBottomBar: Boolean = false,
     val useFloatingBottomBarLiquidGlass: Boolean = false,
     val labelVisibilityMode: String = "auto",
@@ -52,7 +53,6 @@ sealed interface MainUiIntent {
 sealed interface MainEffect {
     data class OpenUrl(val url: String) : MainEffect
     data class CopyUrl(val url: String) : MainEffect
-    data class ShowMarkdown(val title: String, val path: String) : MainEffect
     data class StartActivity(val destination: Class<*>, val configTag: String? = null) : MainEffect
     data object ExitApp : MainEffect
     data object NavigateToReadRecord : MainEffect

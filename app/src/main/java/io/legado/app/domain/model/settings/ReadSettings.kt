@@ -32,12 +32,23 @@ data class ReadSettings(
     val swipeToAddBookmark: Boolean = false,
     val bookmarkBadgeImage: String = "",
     val bookmarkBadgeSize: Int = 10,
+    /** 角标锚点：topEnd（默认，右上）/ topStart（左上）/ custom（按下方偏移量摆放）。 */
+    val bookmarkBadgePosition: String = "topEnd",
+    /** 自定义角标位置：相对正文区左上角的水平偏移（dp）。 */
+    val bookmarkBadgeOffsetX: Int = 0,
+    /** 自定义角标位置：相对正文区左上角的垂直偏移（dp）。 */
+    val bookmarkBadgeOffsetY: Int = 0,
     val pageTouchSlop: Int = 0,
     val sliderVibrator: Boolean = false,
     val useNewTocSheet: Boolean = true,
+    val maxLengthWithNoToc: Int = 3000,
+    /** 阅读主题弹窗（背景网格）的列数。 */
+    val themeGridColumns: Int = 4,
     val selectVibrator: Boolean = false,
     val autoChangeSource: Boolean = true,
     val autoSuggestDayNight: Boolean = false,
+    val readingAnchorEnabled: Boolean = true,
+    val readAloudDetachReminderEnabled: Boolean = false,
     val selectText: Boolean = true,
     val noAnimScrollPage: Boolean = false,
     val clickImgWay: String = "2",
@@ -46,10 +57,16 @@ data class ReadSettings(
     val expandTextMenu: Boolean = false,
     val showSelectMenuIcon: Boolean = true,
     val textSelectMenuConfig: String = "",
+    val lastMarkingStyle: String = "",
     val showReadTitleAddition: Boolean = true,
     val autoReadSpeed: Int = 10,
     val systemTypefaces: Int = 0,
+    /** 当前生效的段评气泡包目录名（`bubblePackages/<dirName>`）。 */
+    val paragraphBubblePackage: String = "builtin_default",
+    /** 正文里图片形式的段评入口是否强制改用软件气泡渲染。 */
+    val forceSoftwareParagraphBubble: Boolean = false,
     val preDownloadNum: Int = 10,
+    val preDownloadNumPrev: Int = 0,
     val prevKeys: String = "",
     val nextKeys: String = "",
     val tocUiUseReplace: Boolean = false,
@@ -96,7 +113,7 @@ data class ReadSettings(
     val readMenuTopBarBlurStyle: Int = ReadMenuBlurStyle.Solid,
     val readMenuBottomBarBlurStyle: Int = ReadMenuBlurStyle.Solid,
     val readMenuBlurRadius: Int = 24,
-    val readMenuBlurAlpha: Int = 100,
+    val readMenuBlurAlpha: Int = 85,
     val readMenuBlurColor: Int = 0,
     val readMenuBlurColorNight: Int = 0,
     val readMenuPaletteStyle: String = "",
@@ -112,4 +129,10 @@ data class ReadSettings(
     val showMenuIcon: Boolean = false,
     val titleBarCompact: Boolean = false,
     val moreActionsConfig: String = "",
-)
+    /** 0 表示使用书源提供的弹窗高度。 */
+    val paragraphCommentHeightPercent: Int = 0,
+) {
+    companion object {
+        internal val paragraphCommentHeightOptions = listOf(0, 30, 50, 70, 90, 100)
+    }
+}

@@ -3,12 +3,17 @@ package io.legado.app.data.repository
 import androidx.datastore.preferences.core.Preferences
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.BookGroup
+import io.legado.app.data.local.preferences.LocalPreferencesKeys
 import io.legado.app.domain.gateway.BookshelfSettingsGateway
+import io.legado.app.domain.model.LEGACY_DIMENSIONAL_BOOKSHELF_SECTION
+import io.legado.app.domain.model.settings.BookshelfHeaderStyle
 import io.legado.app.domain.model.settings.BookshelfSettings
 import io.legado.app.help.config.AppConfigStore
 import io.legado.app.help.config.compatDsBoolean
 import io.legado.app.help.config.compatDsInt
 import io.legado.app.help.config.compatDsLong
+import io.legado.app.help.config.compatDsString
+import io.legado.app.help.config.rawPrefValue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -43,6 +48,9 @@ internal fun Preferences.toBookshelfSettings() = BookshelfSettings(
     showBookIntro = compatDsBoolean(PreferKey.showBookIntro) ?: false,
     bookshelfShowIntro = compatDsBoolean(PreferKey.bookshelfShowIntro) ?: true,
     bookshelfShowTag = compatDsBoolean(PreferKey.bookshelfShowTag) ?: true,
+    bookshelfShowCustomTags = compatDsBoolean(PreferKey.bookshelfShowCustomTags) ?: true,
+    bookshelfShowSourceTags = compatDsBoolean(PreferKey.bookshelfShowSourceTags) ?: true,
+    bookshelfShowWordCount = compatDsBoolean(PreferKey.bookshelfShowWordCount) ?: true,
     bookshelfShowLatestChapter = compatDsBoolean(PreferKey.bookshelfShowLatestChapter) ?: true,
     bookshelfIntroMaxLines = compatDsInt(PreferKey.bookshelfIntroMaxLines) ?: 0,
     showWaitUpCount = compatDsBoolean(PreferKey.showWaitUpCount) ?: false,
@@ -71,16 +79,33 @@ internal fun Preferences.toBookshelfSettings() = BookshelfSettings(
     bookshelfTitleCenter = compatDsBoolean(PreferKey.bookshelfTitleCenter) ?: true,
     bookshelfTitleMaxLines = compatDsInt(PreferKey.bookshelfTitleMaxLines) ?: 2,
     bookshelfCoverShadow = compatDsBoolean(PreferKey.bookshelfCoverShadow) ?: false,
+    headerStyle = BookshelfHeaderStyle.fromStorage(compatDsString(PreferKey.bookshelfHeaderStyle)),
     bookshelfCardColor = compatDsInt(PreferKey.bookshelfCardColor) ?: 0,
     bookshelfCardColorDark = compatDsInt(PreferKey.bookshelfCardColorDark) ?: 0,
     bookshelfGroupListStyle = compatDsInt(PreferKey.bookshelfGroupListStyle) ?: 0,
     bookshelfGroupCoverCount = compatDsInt(PreferKey.bookshelfGroupCoverCount) ?: 4,
     bookshelfListCoverWidth = compatDsInt(PreferKey.bookshelfListCoverWidth) ?: 84,
     bookshelfGridCoverWidth = compatDsInt(PreferKey.bookshelfGridCoverWidth) ?: 120,
+    bookshelfGridFixedColumns = compatDsBoolean(PreferKey.bookshelfGridFixedColumns) ?: true,
+    bookshelfGridFixedCoverWidth = compatDsBoolean(PreferKey.bookshelfGridFixedCoverWidth) ?: true,
+    bookshelfGridImmersive = compatDsBoolean(PreferKey.bookshelfGridImmersive) ?: false,
     bookshelfSearchActionDirectToSearch = compatDsBoolean(PreferKey.bookshelfSearchActionDirectToSearch) ?: true,
     autoRefreshBook = compatDsBoolean(PreferKey.autoRefresh) ?: false,
-    saveTabPosition = compatDsLong(PreferKey.saveTabPosition) ?: BookGroup.IdAll,
+    saveTabPosition = compatDsLong(PreferKey.bookshelfSelectedGroupId)
+        ?: (rawPrefValue(PreferKey.saveTabPosition) as? Long)
+        ?: BookGroup.IdAll,
 )
+
+internal fun Preferences.legacyBookshelfHeaderStyle(): BookshelfHeaderStyle {
+    val legacyHomeEnabled = compatDsString(LocalPreferencesKeys.HOME_DASHBOARD_SECTIONS.name)
+        ?.split(',')
+        ?.any { it.trim() == LEGACY_DIMENSIONAL_BOOKSHELF_SECTION } == true
+    return if (compatDsBoolean(PreferKey.bookshelfDimensionalShelf) == true || legacyHomeEnabled) {
+        BookshelfHeaderStyle.Dimensional
+    } else {
+        BookshelfHeaderStyle.Hidden
+    }
+}
 
 internal fun BookshelfSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.bookGroupStyle to bookGroupStyle,
@@ -95,6 +120,9 @@ internal fun BookshelfSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.showBookIntro to showBookIntro,
     PreferKey.bookshelfShowIntro to bookshelfShowIntro,
     PreferKey.bookshelfShowTag to bookshelfShowTag,
+    PreferKey.bookshelfShowCustomTags to bookshelfShowCustomTags,
+    PreferKey.bookshelfShowSourceTags to bookshelfShowSourceTags,
+    PreferKey.bookshelfShowWordCount to bookshelfShowWordCount,
     PreferKey.bookshelfShowLatestChapter to bookshelfShowLatestChapter,
     PreferKey.bookshelfIntroMaxLines to bookshelfIntroMaxLines,
     PreferKey.showWaitUpCount to showWaitUpCount,
@@ -122,13 +150,17 @@ internal fun BookshelfSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.bookshelfTitleCenter to bookshelfTitleCenter,
     PreferKey.bookshelfTitleMaxLines to bookshelfTitleMaxLines,
     PreferKey.bookshelfCoverShadow to bookshelfCoverShadow,
+    PreferKey.bookshelfHeaderStyle to headerStyle.storageValue,
     PreferKey.bookshelfCardColor to bookshelfCardColor,
     PreferKey.bookshelfCardColorDark to bookshelfCardColorDark,
     PreferKey.bookshelfGroupListStyle to bookshelfGroupListStyle,
     PreferKey.bookshelfGroupCoverCount to bookshelfGroupCoverCount,
     PreferKey.bookshelfListCoverWidth to bookshelfListCoverWidth,
     PreferKey.bookshelfGridCoverWidth to bookshelfGridCoverWidth,
+    PreferKey.bookshelfGridFixedColumns to bookshelfGridFixedColumns,
+    PreferKey.bookshelfGridFixedCoverWidth to bookshelfGridFixedCoverWidth,
+    PreferKey.bookshelfGridImmersive to bookshelfGridImmersive,
     PreferKey.bookshelfSearchActionDirectToSearch to bookshelfSearchActionDirectToSearch,
     PreferKey.autoRefresh to autoRefreshBook,
-    PreferKey.saveTabPosition to saveTabPosition,
+    PreferKey.bookshelfSelectedGroupId to saveTabPosition,
 )

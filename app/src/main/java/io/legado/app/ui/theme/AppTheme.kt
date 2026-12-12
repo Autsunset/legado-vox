@@ -1,33 +1,49 @@
 package io.legado.app.ui.theme
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Density
+import com.itos.coui.menu.ProvideCouiMenuBackdrop
 import com.materialkolor.PaletteStyle
 import io.legado.app.domain.model.settings.AppUiConfiguration
 import io.legado.app.domain.model.settings.customColors
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import ui.feice.mochi.basic.mochiSheetBackdrop
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppTheme(
     configuration: AppUiConfiguration,
     darkTheme: Boolean = configuration.isDarkTheme,
+    applyBackground: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    val currentContent by rememberUpdatedState(content)
+    val themedContent = remember { movableContentOf { currentContent() } }
     CompositionLocalProvider(LocalAppUiConfiguration provides configuration) {
         if (LocalInspectionMode.current) {
-            AppThemePreview(darkTheme, content)
+            AppThemePreview(darkTheme, applyBackground, themedContent)
         } else {
-            AppThemeActual(configuration, darkTheme, content)
+            AppThemeActual(configuration, darkTheme, applyBackground, themedContent)
         }
     }
 }
@@ -36,6 +52,7 @@ fun AppTheme(
 @Composable
 private fun AppThemePreview(
     darkTheme: Boolean,
+    applyBackground: Boolean,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()
@@ -46,7 +63,7 @@ private fun AppThemePreview(
         paletteStyle = PaletteStyle.TonalSpot,
         themeMode = if (darkTheme) ColorSchemeMode.Dark else ColorSchemeMode.Light,
         useDynamicColor = false,
-        composeEngine = "material"
+        composeEngine = ComposeEngine.Material
     )
     CompositionLocalProvider(
         LocalLegadoThemeColors provides themeColors,
@@ -54,16 +71,18 @@ private fun AppThemePreview(
         MaterialThemeWrapper(
             themeColors = themeColors,
             customFontFamily = null,
+            applyBackground = applyBackground,
             content = content
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun AppThemeActual(
     configuration: AppUiConfiguration,
     darkTheme: Boolean,
+    applyBackground: Boolean,
     content: @Composable () -> Unit
 ) {
     val appShellSettings = configuration.appShell
@@ -77,7 +96,14 @@ private fun AppThemeActual(
     val paletteStyleValue = themeSettings.paletteStyle
     val materialVersion = themeSettings.materialVersion
     val customContrast = themeSettings.customContrast
-    val composeEngine = appShellSettings.composeEngine
+    val composeEngine = ThemeResolver.resolveComposeEngine(appShellSettings.composeEngine)
+    // Oxygen 关闭「自定义主题色」时始终使用默认系列；COUI 保留 Dynamic 档内置预设。
+    // 开启后首项
+    // （AppThemeMode.Dynamic）恢复真正的系统动态取色，其余档位仍按 appTheme 正常解析。
+    val useBuiltInPalette = !themeSettings.useMiuixMonet && !appShellSettings.eInkGlobalMode && (
+        composeEngine == ComposeEngine.Oxygen ||
+            composeEngine == ComposeEngine.Coui && appThemeMode == AppThemeMode.Dynamic
+        )
     val customPrimary = themeSettings.customPrimary
     val customNightPrimary = themeSettings.customNightPrimary
     val appFontPath = themeSettings.appFontPath
@@ -98,9 +124,9 @@ private fun AppThemeActual(
     val colorScheme = remember(
         context, appThemeMode, effectiveDarkTheme, isPureBlack, customPrimary, customNightPrimary,
         enableDeepPersonalization, customColors,
-        paletteStyleValue, materialVersion, customContrast,
+        paletteStyleValue, materialVersion, customContrast, composeEngine, useBuiltInPalette,
     ) {
-        if (appThemeMode == AppThemeMode.Custom &&
+        if (!useBuiltInPalette && appThemeMode == AppThemeMode.Custom &&
             enableDeepPersonalization &&
             customColors.hasCustomColor
         ) {
@@ -124,15 +150,17 @@ private fun AppThemeActual(
                 materialVersion = materialVersion,
                 customSeedColor = customSeedColor,
                 customContrast = customContrast,
+                composeEngine = composeEngine,
+                useBuiltInPalette = useBuiltInPalette,
             )
         }
     }
 
     // 5. 确定种子颜色
     val themeSeedColor = remember(
-        appThemeMode, colorScheme.primary, effectiveDarkTheme, customPrimary, customNightPrimary
+        appThemeMode, colorScheme.primary, effectiveDarkTheme, customPrimary, customNightPrimary, useBuiltInPalette
     ) {
-        if (appThemeMode == AppThemeMode.Custom) {
+        if (!useBuiltInPalette && appThemeMode == AppThemeMode.Custom) {
             val seed = if (effectiveDarkTheme) customNightPrimary else customPrimary
             if (seed != 0) Color(seed) else colorScheme.primary
         } else {
@@ -146,7 +174,7 @@ private fun AppThemeActual(
     // staticCompositionLocalOf 不会触发全树重组
     val themeColors = remember(
         colorScheme, effectiveDarkTheme, themeSeedColor, paletteStyleValue, composeEngine,
-        appThemeMode
+        appThemeMode, useBuiltInPalette
     ) {
         val paletteStyle = ThemeResolver.resolvePaletteStyle(paletteStyleValue)
         val colorSchemeMode =
@@ -157,9 +185,22 @@ private fun AppThemeActual(
             seedColor = themeSeedColor,
             paletteStyle = paletteStyle,
             themeMode = colorSchemeMode,
-            useDynamicColor = appThemeMode == AppThemeMode.Dynamic,
+            useDynamicColor = appThemeMode == AppThemeMode.Dynamic && !useBuiltInPalette,
             composeEngine = composeEngine
         )
+    }
+
+    val effectiveContent: @Composable () -> Unit = if (appShellSettings.eInkGlobalMode) {
+        {
+            CompositionLocalProvider(
+                LocalIndication provides NoIndication,
+                LocalRippleConfiguration provides null,
+            ) {
+                content()
+            }
+        }
+    } else {
+        content
     }
 
     // 7. 提供主题数据并根据引擎渲染
@@ -167,18 +208,68 @@ private fun AppThemeActual(
         LocalLegadoThemeColors provides themeColors,
         LocalDensity provides appDensity,
     ) {
-        if (ThemeResolver.isMiuixEngine(themeColors.composeEngine)) {
-            MiuixThemeWrapper(
-                themeColors = themeColors,
-                customFontFamily = customFontFamily,
-                content = content
-            )
-        } else {
-            MaterialThemeWrapper(
-                themeColors = themeColors,
-                customFontFamily = customFontFamily,
-                content = content
-            )
+        when (themeColors.composeEngine) {
+            ComposeEngine.Miuix -> {
+                MiuixThemeWrapper(
+                    themeColors = themeColors,
+                    customFontFamily = customFontFamily,
+                    applyBackground = applyBackground,
+                    content = effectiveContent
+                )
+            }
+            ComposeEngine.Mochi -> {
+                val parentRegistry = LocalMochiBackdropRegistry.current
+                val registry = parentRegistry ?: remember { MochiBackdropRegistry() }
+                CompositionLocalProvider(LocalMochiBackdropRegistry provides registry) {
+                    val themedContent: @Composable () -> Unit = {
+                        MaterialThemeWrapper(themeColors, customFontFamily, applyBackground) {
+                            ProvideMochiTheme(themeColors.colorScheme, themeColors.isDark, content = effectiveContent)
+                        }
+                    }
+                    if (parentRegistry == null) {
+                        val backdrop = registry.currentSheet?.let { Modifier.mochiSheetBackdrop(it) }
+                        Box(backdrop ?: Modifier, propagateMinConstraints = true) { themedContent() }
+                    } else {
+                        themedContent()
+                    }
+                }
+            }
+            ComposeEngine.Oxygen, ComposeEngine.Material, ComposeEngine.Coui -> {
+                MaterialThemeWrapper(
+                    themeColors = themeColors,
+                    customFontFamily = customFontFamily,
+                    applyBackground = applyBackground,
+                ) {
+                    if (themeColors.composeEngine == ComposeEngine.Oxygen) {
+                        ProvideOxygenTheme(useDefaultColors = useBuiltInPalette, content = effectiveContent)
+                    } else if (themeColors.composeEngine == ComposeEngine.Coui && ThemeResolver.isCouiSupported()) {
+                        ProvideCouiTheme(themeColors.isDark, useBuiltInPalette) {
+                            if (appShellSettings.eInkGlobalMode) {
+                                effectiveContent()
+                            } else {
+                                // COUI 菜单的玻璃材质要采样所属窗口的内容根；单参数版保留隔离，
+                                // 与 Mochi 分支一样用 propagateMinConstraints 保持内容测量不变。
+                                ProvideCouiMenuBackdrop { backdropModifier ->
+                                    Box(backdropModifier, propagateMinConstraints = true) {
+                                        effectiveContent()
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        effectiveContent()
+                    }
+                }
+            }
         }
     }
+}
+
+private object NoIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        object : Modifier.Node() {}
+
+    override fun equals(other: Any?): Boolean = other === this
+
+    override fun hashCode(): Int = System.identityHashCode(this)
 }

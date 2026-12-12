@@ -6,8 +6,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.viewModelScope
 import io.legado.app.R
-import io.legado.app.base.BaseRuleViewModel
 import io.legado.app.base.BaseRuleEvent
+import io.legado.app.base.BaseRuleViewModel
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.repository.RssRepository
 import io.legado.app.data.repository.UploadRepository
@@ -31,12 +31,12 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -59,6 +59,8 @@ data class RssSourceUiState(
     override val selectedIds: ImmutableSet<String> = persistentSetOf(),
     override val searchKey: String = "",
     val groupFilterName: String? = null,
+    /** 当前过滤键（null = 全部，`@enabled` 等为内置过滤，`group:<名>` 为分组过滤）：菜单用它标出选中项。 */
+    val groupFilter: String? = null,
     val interaction: InteractionState = InteractionState(),
     val groups: ImmutableList<String> = persistentListOf(),
     val importState: BaseImportUiState<RssSource> = BaseImportUiState.Idle,
@@ -89,6 +91,7 @@ sealed interface RssSourceIntent {
     data class RemoveSelectionFromGroup(val ids: Set<String>, val group: String) : RssSourceIntent
     data class UpdateGroup(val old: String, val new: String) : RssSourceIntent
     data class DeleteGroup(val group: String) : RssSourceIntent
+    data class DeleteGroups(val groups: List<String>) : RssSourceIntent
     data class CheckSelectedInterval(val ids: Set<String>, val items: List<RssSourceItemUi>) : RssSourceIntent
     data object CancelImport : RssSourceIntent
     data object SaveImportedRules : RssSourceIntent
@@ -128,6 +131,9 @@ class RssSourceViewModel(
 
     private val _groupFilterName = MutableStateFlow<String?>(null)
     val groupFilterName = _groupFilterName.asStateFlow()
+
+    /** 过滤键本身（基类只存了展示名，菜单要标选中项）。 */
+    private val groupFilterKey = _groupFilter.asStateFlow()
     private val _effects = MutableSharedFlow<RssSourceEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
 
@@ -148,10 +154,12 @@ class RssSourceViewModel(
             super.uiState,
             _groupFilterName,
             groupsFlow,
-        ) { baseState, filterName, groups ->
+            groupFilterKey,
+        ) { baseState, filterName, groups, filterKey ->
             baseState.copy(
                 groupFilterName = filterName,
                 groups = groups.toImmutableList(),
+                groupFilter = filterKey.ifEmpty { null },
             )
         }.stateIn(
             scope = viewModelScope,
@@ -291,6 +299,7 @@ class RssSourceViewModel(
             is RssSourceIntent.RemoveSelectionFromGroup -> selectionRemoveFromGroups(intent.ids, intent.group)
             is RssSourceIntent.UpdateGroup -> upGroup(intent.old, intent.new)
             is RssSourceIntent.DeleteGroup -> delGroup(intent.group)
+            is RssSourceIntent.DeleteGroups -> delGroups(intent.groups)
             is RssSourceIntent.CheckSelectedInterval -> checkSelectedInterval(intent.ids, intent.items)
             RssSourceIntent.CancelImport -> cancelImport()
             RssSourceIntent.SaveImportedRules -> saveImportedRules()
@@ -391,6 +400,12 @@ class RssSourceViewModel(
     fun delGroup(group: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.deleteGroup(group)
+        }
+    }
+
+    fun delGroups(groups: List<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteGroups(groups)
         }
     }
 

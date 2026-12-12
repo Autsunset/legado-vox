@@ -5,11 +5,14 @@ import io.legado.app.domain.gateway.AiStreamEvent
 import io.legado.app.domain.model.AiAvailableModel
 import io.legado.app.domain.model.AiGenerateRequest
 import io.legado.app.domain.model.AiGenerateResponse
+import io.legado.app.domain.model.AiHttpException
 import io.legado.app.domain.model.AiMessage
 import io.legado.app.domain.model.AiMessageRole
 import io.legado.app.domain.model.AiProtocol
 import io.legado.app.domain.model.AiProviderConfig
+import io.legado.app.domain.model.AiReasoningLevel
 import io.legado.app.domain.model.AiToolDefinition
+import io.legado.app.help.MimoEndpoints
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.newCallStrResponse
@@ -55,29 +58,35 @@ class OpenAiChatHandler : AiProtocolHandler {
         params.temperature?.let { body["temperature"] = it }
         params.maxOutputTokens?.let { body["max_tokens"] = it }
         params.topP?.let { body["top_p"] = it }
-        if (hasReasoningCapability(request.model.capabilities)) {
-            params.reasoningLevel.effortFor(provider)?.let {
-                body["reasoning_effort"] = it
-            }
-        }
+        body.applyChatReasoning(request)
 
         return retryWithBackoff(maxAttempts = 3, keyRotator = keyRotator) {
-            val response = aiOkHttpClient.newCallStrResponse {
-                url(provider.baseUrl + provider.chatPath)
+            val activeKey = keyRotator.currentKey
+            val effectiveBaseUrl = resolveOpenAiCompatibleBaseUrl(provider.baseUrl, activeKey)
+            val chatUrl = resolveEndpointUrl(effectiveBaseUrl, provider.chatPath, "/chat/completions", activeKey)
+            val response = request.httpClient().newCallStrResponse {
+                url(chatUrl)
                 postJson(GSON.toJson(body))
                 addHeaders(
-                    provider.headers + provider.customHeaders + mapOf(
-                        "Authorization" to "Bearer ${keyRotator.currentKey}",
-                        "Content-Type" to "application/json"
+                    provider.aiRequestHeaders(
+                        sessionId = request.sessionId,
+                        protocolHeaders = mapOf(
+                            "Authorization" to "Bearer $activeKey",
+                            "Content-Type" to "application/json"
+                        )
                     )
                 )
             }
             if (!response.isSuccessful()) {
-                throw Exception("HTTP ${response.code()}: ${response.message()}")
+                throw AiHttpException(response.code(), response.httpErrorMessage())
             }
             val json = GSON.fromJson(response.body, OpenAiChatResponse::class.java)
-            val text = json?.choices?.firstOrNull()?.message?.content
+            val message = json?.choices?.firstOrNull()?.message
+            val text = message?.content
             if (text.isNullOrBlank()) {
+                if (!message?.reasoningContent.isNullOrBlank()) {
+                    throw Exception("AI response contains only reasoning content; disable thinking for this model")
+                }
                 throw Exception("Empty AI response")
             } else {
                 AiGenerateResponse(text = text, rawBody = response.body)
@@ -104,27 +113,29 @@ class OpenAiChatHandler : AiProtocolHandler {
         params.temperature?.let { body["temperature"] = it }
         params.maxOutputTokens?.let { body["max_tokens"] = it }
         params.topP?.let { body["top_p"] = it }
-        if (hasReasoningCapability(request.model.capabilities)) {
-            params.reasoningLevel.effortFor(provider)?.let {
-                body["reasoning_effort"] = it
-            }
-        }
+        body.applyChatReasoning(request)
 
         // For streaming, we retry before establishing the SSE connection.
         // Once streaming starts, errors are not retried (partial output would be confusing).
         val response = retryWithBackoff(maxAttempts = 3, keyRotator = keyRotator) {
-            aiOkHttpClient.newCallResponse {
-                url(provider.baseUrl + provider.chatPath)
+            val activeKey = keyRotator.currentKey
+            val effectiveBaseUrl = resolveOpenAiCompatibleBaseUrl(provider.baseUrl, activeKey)
+            val chatUrl = resolveEndpointUrl(effectiveBaseUrl, provider.chatPath, "/chat/completions", activeKey)
+            request.httpClient().newCallResponse {
+                url(chatUrl)
                 postJson(GSON.toJson(body))
                 addHeaders(
-                    provider.headers + provider.customHeaders + mapOf(
-                        "Authorization" to "Bearer ${keyRotator.currentKey}",
-                        "Content-Type" to "application/json"
+                    provider.aiRequestHeaders(
+                        sessionId = request.sessionId,
+                        protocolHeaders = mapOf(
+                            "Authorization" to "Bearer $activeKey",
+                            "Content-Type" to "application/json"
+                        )
                     )
                 )
             }.also {
                 if (!it.isSuccessful) {
-                    throw Exception("HTTP ${it.code}: ${it.message}")
+                    throw AiHttpException(it.code, it.httpErrorMessage())
                 }
             }
         }
@@ -168,27 +179,115 @@ class OpenAiChatHandler : AiProtocolHandler {
             "AI provider configuration incomplete: baseUrl and apiKey are required"
         }
         val keyRotator = KeyRotator(provider.apiKey)
-        val modelsUrl = provider.modelsPath?.let { provider.baseUrl + it }
-            ?: provider.modelsUrl
-            ?: (provider.baseUrl + "/models")
         return retryWithBackoff(maxAttempts = 2, keyRotator = keyRotator) {
+            val activeKey = keyRotator.currentKey
+            val effectiveBaseUrl = resolveOpenAiCompatibleBaseUrl(provider.baseUrl, activeKey)
+            val modelsUrl = provider.modelsPath?.let {
+                resolveEndpointUrl(effectiveBaseUrl, it, "/models", activeKey)
+            } ?: provider.modelsUrl?.let { resolveOpenAiCompatibleModelsUrl(it, activeKey) }
+                ?: (effectiveBaseUrl + "/models")
             val response = okHttpClient.newCallStrResponse {
                 url(modelsUrl)
                 addHeaders(
-                    provider.headers + provider.customHeaders + mapOf(
-                        "Authorization" to "Bearer ${keyRotator.currentKey}",
-                        "Content-Type" to "application/json"
+                    provider.aiRequestHeaders(
+                        sessionId = null,
+                        protocolHeaders = mapOf(
+                            "Authorization" to "Bearer $activeKey",
+                            "Content-Type" to "application/json"
+                        )
                     )
                 )
             }
             if (!response.isSuccessful()) {
-                throw Exception("HTTP ${response.code()}: ${response.message()}")
+                throw AiHttpException(response.code(), response.httpErrorMessage())
             }
             val json = GSON.fromJson(response.body, OpenAiModelsResponse::class.java)
             json?.data.toAvailableModels()
         }
     }
 }
+
+internal fun normalizeEndpointPath(path: String, fallback: String): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return fallback
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+    return if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+}
+
+/**
+ * Joins [baseUrl] and [endpointPath], passing through absolute `http://`/`https://` endpoint URLs
+ * without mangling them into `/https://...` and preserving query parameters across MiMo rewrites.
+ */
+internal fun resolveEndpointUrl(
+    baseUrl: String,
+    endpointPath: String,
+    fallbackPath: String,
+    apiKey: String,
+): String {
+    val normalized = normalizeEndpointPath(endpointPath, fallbackPath)
+    if (normalized.startsWith("http://", ignoreCase = true) ||
+        normalized.startsWith("https://", ignoreCase = true)
+    ) {
+        val cleaned = if ('?' in normalized) normalized else normalized.trimEnd('/')
+        return MimoEndpoints.rewriteOfficialUrlIfMismatched(cleaned, apiKey)
+    }
+    return baseUrl + normalized
+}
+
+/**
+ * Normalizes trailing slashes / accidental `/chat/completions` suffix and automatically routes
+ * official MiMo endpoints by key prefix (`tp-`/`ttp-` -> Token Plan, `sk-` -> pay-as-you-go).
+ */
+internal fun resolveOpenAiCompatibleBaseUrl(baseUrl: String, apiKey: String): String {
+    val normalized = MimoEndpoints.normalizeBaseUrl(baseUrl, "/chat/completions")
+    return MimoEndpoints.rewriteOfficialUrlIfMismatched(
+        url = normalized,
+        apiKey = apiKey,
+        defaultPathIfMissing = "/v1",
+    )
+}
+
+internal fun resolveOpenAiCompatibleModelsUrl(modelsUrl: String, apiKey: String): String {
+    val trimmed = modelsUrl.trim()
+    val normalized = if ('?' in trimmed) trimmed else trimmed.trimEnd('/')
+    return MimoEndpoints.rewriteOfficialUrlIfMismatched(
+        url = normalized,
+        apiKey = apiKey,
+        defaultPathIfMissing = "/v1/models",
+    )
+}
+
+/**
+ * GLM models on Zhipu's Chat Completions API enable thinking by default.
+ * Send the documented object form even when the model was added manually and
+ * therefore has no reasoning capability metadata.
+ */
+internal fun MutableMap<String, Any?>.applyZhipuThinking(
+    provider: AiProviderConfig,
+    modelId: String,
+    reasoningLevel: AiReasoningLevel
+) {
+    val identity = "${provider.id} ${provider.name} ${provider.baseUrl}".lowercase()
+    val isZhipuProvider = "zhipu" in identity || "bigmodel" in identity
+    val isGlmModel = modelId.lowercase().startsWith("glm-")
+    if (!isZhipuProvider && !isGlmModel) return
+    // GLM-5.3 系列官方标注为强制思考，thinking.type=disabled 会被拒绝；想关只能不发这个参数。
+    if (reasoningLevel == AiReasoningLevel.OFF && isAlwaysThinkingGlm(modelId)) return
+    this["thinking"] = mapOf(
+        "type" to if (reasoningLevel == AiReasoningLevel.OFF) "disabled" else "enabled"
+    )
+}
+
+/**
+ * GLM-5.3 / GLM-5.3-Flash 强制思考，无法通过 thinking.type 关闭（z.ai 文档），
+ * 对这些模型发 disabled 只会换回一个错误响应。
+ */
+internal fun isAlwaysThinkingGlm(modelId: String): Boolean =
+    modelId.lowercase().startsWith("glm-5.3")
 
 // ---- Message & tool format converters ----
 
@@ -219,7 +318,10 @@ internal fun List<AiMessage>.toOpenAiChatMessages(): List<Map<String, Any?>> {
                     )
                 }
             }
-            else -> mapOf("role" to message.role, "content" to message.content)
+            else -> mapOf("role" to message.role, "content" to if (message.images.isEmpty()) message.content else buildList {
+                add(mapOf("type" to "text", "text" to message.content))
+                message.images.forEach { add(mapOf("type" to "image_url", "image_url" to mapOf("url" to it.dataUrl))) }
+            })
         }
     }
 }
@@ -273,8 +375,13 @@ internal data class OpenAiChatChoice(
 
 @Keep
 internal data class OpenAiChatMessage(
-    val content: String?
-)
+    val content: String?,
+    val reasoning_content: String?,
+    val reasoning: String?
+) {
+    val reasoningContent: String?
+        get() = reasoning_content ?: reasoning
+}
 
 @Keep
 internal data class OpenAiModelsResponse(

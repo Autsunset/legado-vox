@@ -18,6 +18,8 @@ const default_config: webReadConfig = {
   infiniteLoading: false,
   customFontName: '',
   jumpDuration: 1000,
+  autoPage: false,
+  autoPageSpeed: 10,
   spacing: {
     paragraph: 1,
     line: 0.8,
@@ -103,11 +105,11 @@ export const useBookStore = defineStore('book', {
     /** 从后端加载书籍目录，优先返回内存缓存 */
     async loadWebCatalog(
       book: typeof this.readingBook,
+      signal: AbortSignal,
     ): Promise<BookChapter[]> {
       const { bookUrl, name, chapterIndex } = book
-      const fetchChapterList_promise = API.getChapterList(
-        bookUrl as string,
-      ).then(res => {
+      const refresh = API.getChapterList(bookUrl as string, signal).then(res => {
+        if (signal.aborted) return []
         const { isSuccess, data, errorMsg } = res.data
         if (isSuccess === false) {
           ElMessage.error(errorMsg)
@@ -126,13 +128,12 @@ export const useBookStore = defineStore('book', {
       })
       if (
         bookUrl === this.readingBook.bookUrl &&
-        this.catalog.length > 0 &&
-        this.catalog.length - 1 >= chapterIndex
+        this.catalog[chapterIndex]
       ) {
+        void refresh.catch(() => undefined)
         return this.catalog
-      } else {
-        return await fetchChapterList_promise
       }
+      return refresh
     },
     setPopCataVisible(visible: boolean) {
       this.popCataVisible = visible
@@ -146,9 +147,10 @@ export const useBookStore = defineStore('book', {
     /** 只从从后端加载一次web阅读配置 */
     async loadWebConfig() {
       if (webReadConfigLoadedDate === undefined) {
-        const _config = await API.getReadConfig()
+        const config = await API.getReadConfig().catch(() => undefined)
+        if (!config) return
         webReadConfigLoadedDate = new Date()
-        return this.setConfig(_config)
+        this.setConfig(config)
       }
     },
     setConfig(config?: webReadConfig) {

@@ -3,6 +3,7 @@ package io.legado.app.ui.book.readaloud.cache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.constant.AppLog
+import io.legado.app.help.readaloud.playback.TtsCacheTextIndex
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,9 +31,6 @@ class TtsCacheViewModel : ViewModel() {
             val baseDir = appCtx.externalCacheDir ?: appCtx.cacheDir
             return File(baseDir, "httpTTS").takeIf { it.exists() }
         }
-
-    private val textIndexFile: File?
-        get() = ttsCacheDir?.let { File(it, "tts_cache_index.json") }
 
     init {
         loadCache()
@@ -86,7 +84,7 @@ class TtsCacheViewModel : ViewModel() {
                 }
                 return@launch
             }
-            val index = loadTextIndex()
+            val index = TtsCacheTextIndex.read(dir)
             val files = dir.listFiles()
                 ?.filter { it.isFile && it.name.endsWith(".mp3") }
                 ?.sortedByDescending { it.lastModified() }
@@ -142,32 +140,12 @@ class TtsCacheViewModel : ViewModel() {
         }
     }
 
-    private fun loadTextIndex(): Map<String, String> {
-        return try {
-            val file = textIndexFile ?: return emptyMap()
-            if (!file.exists()) return emptyMap()
-            val json = file.readText()
-            val map = mutableMapOf<String, String>()
-            // Simple JSON parsing: {"filename":"text",...}
-            val regex = Regex("\"([^\"]+)\":\"([^\"]*)\"")
-            regex.findAll(json).forEach { match ->
-                map[match.groupValues[1]] = match.groupValues[2]
-                    .replace("\\n", "\n")
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-            }
-            map
-        } catch (e: Exception) {
-            emptyMap()
-        }
-    }
-
     private fun deleteFile(name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val dir = ttsCacheDir ?: return@launch
             val file = File(dir, "$name.mp3")
             if (file.exists() && file.delete()) {
-                removeFromTextIndex(name)
+                TtsCacheTextIndex.remove(dir, name)
                 _effects.tryEmit(TtsCacheEffect.ShowToast("已删除"))
                 loadCache()
             }
@@ -179,42 +157,11 @@ class TtsCacheViewModel : ViewModel() {
             _uiState.update { it.copy(activeDialog = null) }
             val dir = ttsCacheDir
             if (dir != null && dir.exists()) {
-                dir.listFiles()?.forEach { it.delete() }
+                dir.listFiles()?.filter { it.isFile && it.extension == "mp3" }?.forEach { it.delete() }
+                TtsCacheTextIndex.clear(dir)
             }
-            textIndexFile?.delete()
             _effects.tryEmit(TtsCacheEffect.ShowToast("缓存已清除"))
             loadCache()
-        }
-    }
-
-    private fun removeFromTextIndex(filename: String) {
-        try {
-            val file = textIndexFile ?: return
-            if (!file.exists()) return
-            val index = loadTextIndex().toMutableMap()
-            index.remove(filename)
-            writeTextIndex(index)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun writeTextIndex(index: Map<String, String>) {
-        try {
-            val file = textIndexFile ?: return
-            val json = buildString {
-                append("{")
-                index.entries.forEachIndexed { i, (key, value) ->
-                    if (i > 0) append(",")
-                    val escaped = value
-                        .replace("\\", "\\\\")
-                        .replace("\"", "\\\"")
-                        .replace("\n", "\\n")
-                    append("\"$key\":\"$escaped\"")
-                }
-                append("}")
-            }
-            file.writeText(json)
-        } catch (_: Exception) {
         }
     }
 

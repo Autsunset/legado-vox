@@ -6,7 +6,7 @@ import org.junit.Test
 class AiReasoningLevelTest {
 
     @Test
-    fun deepSeekUsesTheStandardMediumEffort() {
+    fun providerOnlyFallbackKeepsItsStandardMediumEffort() {
         val provider = AiProviderConfig(
             id = "deepseek",
             name = "DeepSeek",
@@ -16,5 +16,21 @@ class AiReasoningLevelTest {
         )
 
         assertEquals("medium", AiReasoningLevel.MEDIUM.effortFor(provider))
+    }
+
+    @Test
+    fun storageValueRoundTripsForEveryLevel() {
+        AiReasoningLevel.entries.forEach { level ->
+            assertEquals(level, AiReasoningLevel.fromStorage(level.storageValue))
+        }
+    }
+
+    @Test
+    fun unknownStorageValuesFallBackToTheGivenDefault() {
+        assertEquals(AiReasoningLevel.OFF, AiReasoningLevel.fromStorage("", AiReasoningLevel.OFF))
+        assertEquals(
+            AiReasoningLevel.OFF,
+            AiReasoningLevel.fromStorage("medium ", AiReasoningLevel.OFF),
+        )
     }
 }

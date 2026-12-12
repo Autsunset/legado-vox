@@ -9,10 +9,12 @@ import kotlinx.collections.immutable.persistentListOf
 data class OtherConfigUiState(
     val language: String = "auto",
     val updateToVariant: String = "official_version",
-    val autoCheckUpdateOnStart: Boolean = false,
+    val updateEndpoint: String = "auto",
+    val autoCheckUpdateOnStart: Boolean = true,
     val webServiceAutoStart: Boolean = false,
     val autoRefresh: Boolean = false,
     val defaultToRead: Boolean = false,
+
     val defaultBookTreeUri: String? = null,
     val antiAlias: Boolean = false,
     val replaceEnableDefault: Boolean = true,
@@ -21,8 +23,8 @@ data class OtherConfigUiState(
     val ignoreAudioFocus: Boolean = false,
     val autoClearExpired: Boolean = true,
     val showAddToShelfAlert: Boolean = true,
-    val showMangaUi: Boolean = true,
     val webServiceWakeLock: Boolean = false,
+    val blockSourceBrowser: Boolean = false,
     val sourceEditMaxLine: Int = Int.MAX_VALUE,
     val webPort: Int = 1122,
     val processText: Boolean = true,
@@ -34,6 +36,7 @@ data class OtherConfigUiState(
     val directCompress: Boolean = false,
     val directRulePresets: ImmutableList<DirectLinkRuleUi> = persistentListOf(),
     val directTestResult: String? = null,
+    val isBatteryIgnored: Boolean = false,
     val activeOverlay: OtherConfigOverlay? = null,
     val pendingMessages: ImmutableList<OtherConfigMessage> = persistentListOf(),
 )
@@ -71,16 +74,19 @@ sealed interface OtherConfigOverlay {
     data object FilePicker : OtherConfigOverlay
     data object DirectLinkUpload : OtherConfigOverlay
     data object ClearWebViewConfirmation : OtherConfigOverlay
-    data object Password : OtherConfigOverlay
+    data object BatteryOptimizationGuide : OtherConfigOverlay
 }
 
 sealed interface OtherConfigIntent {
+    data object RefreshBatteryStatus : OtherConfigIntent
     data class LanguageChanged(val value: String) : OtherConfigIntent
     data class UpdateToVariantChanged(val value: String) : OtherConfigIntent
+    data class UpdateEndpointChanged(val value: String) : OtherConfigIntent
     data class AutoCheckUpdateOnStartChanged(val value: Boolean) : OtherConfigIntent
     data class WebServiceAutoStartChanged(val value: Boolean) : OtherConfigIntent
     data class AutoRefreshChanged(val value: Boolean) : OtherConfigIntent
     data class DefaultToReadChanged(val value: Boolean) : OtherConfigIntent
+
     data class DefaultBookTreeUriChanged(val value: String?) : OtherConfigIntent
     data class AntiAliasChanged(val value: Boolean) : OtherConfigIntent
     data class ReplaceEnableDefaultChanged(val value: Boolean) : OtherConfigIntent
@@ -89,8 +95,8 @@ sealed interface OtherConfigIntent {
     data class IgnoreAudioFocusChanged(val value: Boolean) : OtherConfigIntent
     data class AutoClearExpiredChanged(val value: Boolean) : OtherConfigIntent
     data class ShowAddToShelfAlertChanged(val value: Boolean) : OtherConfigIntent
-    data class ShowMangaUiChanged(val value: Boolean) : OtherConfigIntent
     data class WebServiceWakeLockChanged(val value: Boolean) : OtherConfigIntent
+    data class BlockSourceBrowserChanged(val value: Boolean) : OtherConfigIntent
     data class SourceEditMaxLineChanged(val value: Int) : OtherConfigIntent
     data class WebPortChanged(val value: Int) : OtherConfigIntent
     data class ProcessTextChanged(val value: Boolean) : OtherConfigIntent
@@ -111,17 +117,13 @@ sealed interface OtherConfigIntent {
     data object DismissDirectTestResult : OtherConfigIntent
     data class ShowOverlay(val overlay: OtherConfigOverlay) : OtherConfigIntent
     data object DismissOverlay : OtherConfigIntent
-    data object RequestNotificationPermission : OtherConfigIntent
-    data object RequestBatteryPermission : OtherConfigIntent
     data object RequestSystemDirectory : OtherConfigIntent
     data object ConfirmClearWebViewData : OtherConfigIntent
-    data class SaveLocalPassword(val password: String) : OtherConfigIntent
     data class MessageShown(val id: Long) : OtherConfigIntent
 }
 
 sealed interface OtherConfigEffect {
-    data object RequestNotificationPermission : OtherConfigEffect
-    data object RequestBatteryPermission : OtherConfigEffect
+
     data object OpenSystemDirectory : OtherConfigEffect
     data object RestartWebService : OtherConfigEffect
     data object RestartApp : OtherConfigEffect

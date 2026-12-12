@@ -13,6 +13,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,36 +33,81 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.withSave
+import coil3.Image
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import io.legado.app.core.ui.morph.BookCoverMorphAnchors
+import io.legado.app.help.coil.DefaultCoverPath
+import io.legado.app.help.coil.isDefaultCoverPath
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.theme.LocalAppUiConfiguration
 import org.koin.compose.koinInject
+import java.util.concurrent.ConcurrentHashMap
 import io.legado.app.model.BookCover as BookCoverModel
 
 private const val SharedCoverRadiusCacheMaxSize = 256
-private const val DefaultCoverPath = "use_default_cover"
+private const val CoverAspectRatioCacheMaxSize = 256
+
 private val sharedCoverRadiusCache = mutableStateMapOf<String, Dp>()
+
+/**
+ * 封面地址 → 已成功加载过的宽高比。调用方（搜索/详情页自适应高度）用它做
+ * `remember` 初始值：列表项滚出视口销毁再回来时不必先回弹到 5:7 等图重载。
+ *
+ * 故意用普通 Map 而不是 [mutableStateMapOf]：这里只在 remember 初始化时读一次，
+ * 更新一律通过 onImageAspectRatio 回调驱动，不需要缓存本身触发重组；
+ * 用快照 Map 反而会让任一封面加载成功都失效所有正在读它的组合。
+ */
+private val coverAspectRatioCache = ConcurrentHashMap<String, Float>()
+
+/** 已记忆的封面宽高比；无真实封面地址（null/默认占位）时恒为 null，回落 5:7。 */
+internal fun cachedCoverAspectRatio(path: String?): Float? = path?.let { coverAspectRatioCache[it] }
+
+private fun cacheCoverAspectRatio(path: String, aspectRatio: Float) {
+    coverAspectRatioCache[path] = aspectRatio
+    if (coverAspectRatioCache.size > CoverAspectRatioCacheMaxSize) {
+        coverAspectRatioCache.keys.firstOrNull { it != path }?.let(coverAspectRatioCache::remove)
+    }
+}
+
+/**
+ * 封面在源页面的圆角缓存读取入口：封面离开源页面（Visible→Visible 定格）时写入，
+ * 阅读端 sharedBounds 的起始圆角由它提供，保证转场两端圆角衔接连续。
+ */
+internal fun sharedCoverSourceRadius(sharedCoverKey: String?): Dp? =
+    sharedCoverKey?.let { sharedCoverRadiusCache[it] }
 
 @Composable
 internal fun usesDefaultBookCover(path: String?): Boolean {
-    return LocalAppUiConfiguration.current.cover.useDefaultCover ||
-            path.isNullOrBlank() ||
-            path == DefaultCoverPath
+    return LocalAppUiConfiguration.current.cover.useDefaultCover || isDefaultCoverPath(path)
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun BookCoverImage(
     name: String?,
@@ -69,6 +116,9 @@ fun BookCoverImage(
     modifier: Modifier = Modifier,
     sourceOrigin: String? = null,
     memoryCacheKey: String? = null,
+    // 本书 bookUrl（别名缓存键）与书架本地优先标志，透传给 buildCoverImageRequest。
+    bookUrl: String? = null,
+    preferCache: Boolean = false,
     ignoreUseDefaultCover: Boolean = false,
     showLoadingPlaceholder: Boolean = true,
     contentScale: ContentScale = ContentScale.Crop,
@@ -76,7 +126,12 @@ fun BookCoverImage(
     onSuccess: (() -> Unit)? = null,
     onError: (() -> Unit)? = null,
     sharedCoverKey: String? = null,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
     requestBuilder: ImageRequest.Builder.() -> Unit = {},
+    onImageAspectRatio: ((Float) -> Unit)? = null,
+    onImageLoaded: ((Image) -> Unit)? = null,
+    builtInFallback: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isNight = LegadoTheme.isDark
@@ -123,7 +178,21 @@ fun BookCoverImage(
             isUsingDefaultCover ||
                 (showLoadingPlaceholder && showLoadingDefault)
         )
-    Box(modifier = modifier) {
+    var loadedDefaultImage by remember(randomPath) { mutableStateOf<Image?>(null) }
+    Box(
+        modifier = modifier.then(
+            with(sharedTransitionScope) {
+                if (this != null && animatedVisibilityScope != null && sharedCoverKey != null) {
+                    Modifier.sharedBounds(
+                        sharedContentState = rememberSharedContentState(sharedCoverKey),
+                        animatedVisibilityScope = animatedVisibilityScope,
+                    )
+                } else {
+                    Modifier
+                }
+            }
+        )
+    ) {
         if (showCustomDefault) {
             AsyncImage(
                 model = buildCoverImageRequest(
@@ -137,19 +206,29 @@ fun BookCoverImage(
                 contentDescription = null,
                 imageLoader = koinInject(),
                 contentScale = contentScale,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { state ->
+                    if (onImageLoaded != null && !isOnlineCoverLoaded) {
+                        loadedDefaultImage = state.result.image
+                        if (finalPath == null || onlineCoverLoadFailed) onImageLoaded(state.result.image)
+                    }
+                },
             )
         }
 
         if (showDefaultIcon) {
-            Icon(
-                Icons.Default.Book,
-                contentDescription = null,
-                tint = LegadoTheme.colorScheme.secondary,
-                modifier = Modifier
-                    .fillMaxSize(0.35f)
-                    .align(Alignment.Center)
-            )
+            if (builtInFallback != null) {
+                builtInFallback()
+            } else {
+                Icon(
+                    Icons.Default.Book,
+                    contentDescription = null,
+                    tint = LegadoTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .fillMaxSize(0.35f)
+                        .align(Alignment.Center)
+                )
+            }
         }
 
         if (finalPath != null) {
@@ -160,24 +239,41 @@ fun BookCoverImage(
                     sourceOrigin = sourceOrigin,
                     loadOnlyWifi = coverSettings.loadOnlyOnWifi,
                     crossfade = showLoadingPlaceholder,
-                    memoryCacheKey = sharedCoverKey?.let {
-                        "$it:cover:${memoryCacheKey ?: finalPath}"
-                    } ?: memoryCacheKey ?: finalPath,
+                    memoryCacheKey = coverMemoryCacheKey(
+                        sharedCoverKey = sharedCoverKey,
+                        explicitKey = memoryCacheKey,
+                        path = finalPath,
+                    ),
+                    bookUrl = bookUrl,
+                    preferCache = preferCache,
                     configure = requestBuilder,
                 ),
                 contentDescription = null,
                 imageLoader = koinInject(),
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
-                onSuccess = {
+                onSuccess = { state ->
+                    val intrinsicSize = state.painter.intrinsicSize
+                    val aspectRatio = intrinsicSize.width / intrinsicSize.height
+                    if (aspectRatio.isFinite() && aspectRatio > 0f) {
+                        // 只有真实封面按原图比例上报；默认封面/加载中/失败一律回落
+                        // 调用方的 5:7。若默认封面也上报，它与真实封面并发加载时
+                        // 后完成的一方会覆盖先到的正确比例。
+                        finalPath?.let { cacheCoverAspectRatio(it, aspectRatio) }
+                        onImageAspectRatio?.invoke(aspectRatio)
+                    }
                     isOnlineCoverLoaded = true
                     onlineCoverLoadFailed = false
+                    loadedDefaultImage = null
+                    onImageLoaded?.invoke(state.result.image)
                     onSuccess?.invoke()
                     onLoadFinish?.invoke()
                 },
                 onError = {
                     isOnlineCoverLoaded = false
                     onlineCoverLoadFailed = true
+                    // A custom cover might already be painted as the loading placeholder.
+                    loadedDefaultImage?.let { onImageLoaded?.invoke(it) }
                     onError?.invoke()
                     onLoadFinish?.invoke()
                 }
@@ -200,6 +296,9 @@ fun CoilBookCover(
     radius: Dp = 4.dp,
     modifier: Modifier = Modifier.width(64.dp),
     sourceOrigin: String? = null,
+    // 本书 bookUrl + 书架本地优先标志，透传给 BookCoverImage
+    bookUrl: String? = null,
+    preferCache: Boolean = false,
     onLoadFinish: (() -> Unit)? = null,
     onError: (() -> Unit)? = null,
     ignoreUseDefaultCover: Boolean = false,
@@ -207,6 +306,28 @@ fun CoilBookCover(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedCoverKey: String? = null,
+    /**
+     * 内容模糊半径，作用于封面图与占位文字这些**共享元素内部的子节点**。
+     *
+     * 之所以要传进来而不是让调用方在外面套 `Modifier.blur`：共享元素转场时，
+     * overlay 只会搬运 sharedBounds 节点自己的内容，加在祖先上的模糊会被落下，
+     * 表现就是"动画一开始模糊突然没了"。
+     */
+    contentBlur: Dp = 0.dp,
+    /**
+     * 盖在封面之上的叠加层（遮罩、点阵、锁标…），渲染在共享节点**内部**。
+     *
+     * 放成兄弟节点的话转场时不会被 overlay 带走，会出现"装饰停在原地、只有封面在飞"。
+     */
+    overlayContent: (@Composable BoxScope.() -> Unit)? = null,
+    badgeText: String? = null,
+    showBadgeDot: Boolean = false,
+    leftBottomText: String? = null,
+    onImageAspectRatio: ((Float) -> Unit)? = null,
+    coverShadow: Shadow? = null,
+    onImageLoaded: ((Image) -> Unit)? = null,
+    /** Replaces the built-in icon and text while retaining user-configured default cover art. */
+    builtInFallback: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val coverSettings = LocalAppUiConfiguration.current.cover
     val isNight = LegadoTheme.isDark
@@ -236,20 +357,48 @@ fun CoilBookCover(
         }
     }
 
-    val transitionRadius = rememberSharedCoverTransitionRadius(
+    val shape = rememberSharedCoverTransitionShape(
         sharedCoverKey = sharedCoverKey,
         radius = radius,
         animatedVisibilityScope = animatedVisibilityScope
     )
-    val shape = remember(transitionRadius) { RoundedCornerShape(transitionRadius) }
+    val contentBlurModifier = if (contentBlur > 0.dp) {
+        Modifier.blur(contentBlur, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
 
+    val morphOriginModifier = if (sharedCoverKey == null) {
+        Modifier
+    } else {
+        val coilDensity = LocalDensity.current
+        Modifier.graphicsLayer {
+            alpha = if (BookCoverMorphAnchors.isOriginCoverHidden(sharedCoverKey)) 0f else 1f
+        }
+            .onGloballyPositioned { coordinates ->
+                BookCoverMorphAnchors.report(
+                    key = sharedCoverKey,
+                    bounds = coordinates.boundsInRoot(),
+                    cornerRadiusPx = with(coilDensity) { radius.toPx() },
+                    bookName = name,
+                    author = author,
+                    coverPath = finalPath ?: path,
+                    sourceOrigin = sourceOrigin,
+                    bookUrl = bookUrl,
+                    badgeText = badgeText,
+                    showBadgeDot = showBadgeDot,
+                    leftBottomText = leftBottomText,
+                )
+            }
+    }
     Box(
         modifier = modifier
             .aspectRatio(5f / 7f)
+            .then(morphOriginModifier)
             .then(
                 with(sharedTransitionScope) {
                     if (this != null && animatedVisibilityScope != null && sharedCoverKey != null) {
-                        Modifier.sharedElement(
+                        Modifier.sharedBounds(
                             sharedContentState = rememberSharedContentState(sharedCoverKey),
                             animatedVisibilityScope = animatedVisibilityScope,
                             clipInOverlayDuringTransition = OverlayClip(shape)
@@ -258,9 +407,11 @@ fun CoilBookCover(
                 }
             )
             .then(
-                if (coverSettings.showShadow) {
-                    Modifier.shadow(4.dp, shape)
-                } else Modifier
+                when {
+                    coverShadow != null -> Modifier.dropShadow(shape, coverShadow)
+                    coverSettings.showShadow -> Modifier.shadow(4.dp, shape)
+                    else -> Modifier
+                }
             )
             .background(
                 if (!hasCustomDefault && !isOnlineCoverLoaded) {
@@ -274,10 +425,16 @@ fun CoilBookCover(
             name = name,
             author = author,
             path = path,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(contentBlurModifier),
             sourceOrigin = sourceOrigin,
+            bookUrl = bookUrl,
+            preferCache = preferCache,
             ignoreUseDefaultCover = ignoreUseDefaultCover,
             showLoadingPlaceholder = showLoadingPlaceholder,
+            onImageAspectRatio = onImageAspectRatio,
+            onImageLoaded = onImageLoaded,
             onSuccess = {
                 isOnlineCoverLoaded = true
                 onlineCoverLoadFailed = false
@@ -289,42 +446,61 @@ fun CoilBookCover(
                 onError?.invoke()
                 onLoadFinish?.invoke()
             },
-            sharedCoverKey = sharedCoverKey
+            sharedCoverKey = sharedCoverKey,
+            builtInFallback = if (builtInFallback == null) null else {
+                { Box(Modifier.fillMaxSize().then(contentBlurModifier), content = builtInFallback) }
+            },
         )
 
-        if (
+        val showDefaultText =
             finalPath == null ||
             onlineCoverLoadFailed ||
-            (
-                sharedCoverKey == null &&
-                    showLoadingPlaceholder &&
-                    !isOnlineCoverLoaded
+            (sharedCoverKey == null && showLoadingPlaceholder && !isOnlineCoverLoaded)
+        if (showDefaultText && (builtInFallback == null || hasCustomDefault)) {
+            // 占位文字（默认封面上的书名/作者）也一起模糊：
+            // 它露的是真实字符串，锁定态不能比正常态更清晰
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(contentBlurModifier)
+            ) {
+                CoverTextOverlay(
+                    name = name,
+                    author = author,
+                    isNight = isNight
                 )
-        ) {
-            CoverTextOverlay(
-                name = name,
-                author = author,
-                isNight = isNight
-            )
+            }
         }
+
+        // 遮罩/点阵/锁标等叠加层渲染在共享节点内部，转场时会随封面一起移动
+        overlayContent?.invoke(this)
     }
 }
 
 
+/**
+ * 转场两端的圆角形状：起点用源页面缓存下来的圆角，终点用本节点的 [radius]，
+ * 期间随转场进度插值，避免两端圆角不一致时跳变。脱敏封面复用同一实现。
+ *
+ * 圆角值只能在**绘制期**读（[Shape.createOutline]）。以前这里直接返回插值出来的 `Dp`，
+ * 于是转场那几百毫秒里每一张参与共享的封面都在逐帧重组（`remember(transitionRadius)`
+ * 的形状也跟着逐帧重建）——打开/退出阅读界面时书架网格整片卡顿的直接来源。
+ * 与 `ReaderSharedBounds` 的 `AnimatedCornerShape` 是同一策略。
+ */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun rememberSharedCoverTransitionRadius(
+internal fun rememberSharedCoverTransitionShape(
     sharedCoverKey: String?,
     radius: Dp,
     animatedVisibilityScope: AnimatedVisibilityScope?
-): Dp {
+): Shape {
     if (sharedCoverKey == null || animatedVisibilityScope == null) {
-        return radius
+        return remember(radius) { RoundedCornerShape(radius) }
     }
 
     val transition = animatedVisibilityScope.transition
     val startRadius = sharedCoverRadiusCache[sharedCoverKey] ?: radius
-    val animatedRadiusValue by transition.animateFloat(
+    val animatedRadius = transition.animateFloat(
         label = "book-cover-corner-radius"
     ) { state ->
         if (state == EnterExitState.Visible) radius.value else startRadius.value
@@ -349,7 +525,19 @@ private fun rememberSharedCoverTransitionRadius(
         }
     }
 
-    return animatedRadiusValue.dp
+    return remember(animatedRadius, radius) { SharedCoverTransitionShape(animatedRadius) }
+}
+
+/** 圆角半径延迟到绘制期才读的 [Shape]，避免动画值进组合导致每帧重组。 */
+private class SharedCoverTransitionShape(
+    private val animatedRadius: State<Float>,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline = RoundedCornerShape(animatedRadius.value.dp)
+        .createOutline(size, layoutDirection, density)
 }
 
 /**

@@ -9,7 +9,6 @@ import com.script.rhino.runScriptWithContext
 import io.legado.app.base.BaseViewModel
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
-import io.legado.app.help.config.AppConfig
 import io.legado.app.data.entities.RssStar
 import io.legado.app.data.repository.RssArticleRepository
 import io.legado.app.data.repository.RssFavoriteRepository
@@ -27,10 +26,10 @@ import io.legado.app.utils.ImageSaveUtils
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import splitties.init.appCtx
 import kotlin.coroutines.coroutineContext
@@ -43,6 +42,27 @@ data class ReadRssArgs(
     val startPage: Boolean = false
 )
 
+internal fun shouldPreserveRssArticleOnRefresh(
+    ruleDescription: String?,
+    ruleContent: String?,
+) = ruleContent.isNullOrBlank() || !ruleDescription.isNullOrBlank()
+
+/**
+ * 阅读页是否提供「播放视频」。
+ *
+ * 判定必须以**订阅源**为准：列表解析只填标题/链接等文本字段，`RssArticle.type`
+ * 长期停在默认 0，单看文章会把所有 type=2 的视频源都判成图文。文章自带的视频标记作为兼容
+ * （收藏/历史里可能存在旧数据）。
+ */
+internal fun canPlayRssVideo(sourceType: Int?, article: RssArticle?): Boolean =
+    article != null && (isRssVideoSource(sourceType) || article.type == RSS_SOURCE_TYPE_VIDEO)
+
+/** 订阅源在源信息里声明为视频源（`type == 2`）。 */
+internal fun isRssVideoSource(sourceType: Int?): Boolean =
+    sourceType == RSS_SOURCE_TYPE_VIDEO
+
+internal const val RSS_SOURCE_TYPE_VIDEO = 2
+
 data class ReadRssSettings(
     val showStatusBar: Boolean = true,
     val userAgent: String = "",
@@ -51,7 +71,7 @@ data class ReadRssSettings(
 class ReadRssViewModel(
     application: Application,
     appShellSettingsGateway: AppShellSettingsGateway,
-    downloadCacheSettingsGateway: DownloadCacheSettingsGateway,
+    private val downloadCacheSettingsGateway: DownloadCacheSettingsGateway,
     private val rssRepository: RssRepository,
     private val articleRepository: RssArticleRepository,
     private val favoriteRepository: RssFavoriteRepository,
@@ -68,11 +88,16 @@ class ReadRssViewModel(
     var rssSource: RssSource? = null
     var rssArticle: RssArticle? = null
     var tts: TTS? = null
+    var hasPreloadJs = false
     var headerMap: Map<String, String> = emptyMap()
     private var isStartPage = false
 
     private val _contentState = MutableStateFlow<String?>(null)
     val contentState: StateFlow<String?> = _contentState.asStateFlow()
+
+    /** 视频订阅源才给「播放视频」入口；源与文章都异步加载，这里用状态流驱动菜单。 */
+    private val _canPlayVideo = MutableStateFlow(false)
+    val canPlayVideo: StateFlow<Boolean> = _canPlayVideo.asStateFlow()
 
     private val _urlState = MutableStateFlow<AnalyzeUrl?>(null)
     val urlState: StateFlow<AnalyzeUrl?> = _urlState.asStateFlow()
@@ -98,8 +123,10 @@ class ReadRssViewModel(
     fun initData(args: ReadRssArgs) {
         execute {
             rssSource = rssRepository.getByKey(args.origin)
+            hasPreloadJs = !rssSource?.preloadJs.isNullOrBlank()
             headerMap = runScriptWithContext {
-                rssSource?.getHeaderMap(AppConfig.userAgent) ?: emptyMap()
+                rssSource?.getHeaderMap(downloadCacheSettingsGateway.currentSettings.userAgent)
+                    ?: emptyMap()
             }
             isStartPage = args.startPage
             if (isStartPage) {
@@ -112,6 +139,7 @@ class ReadRssViewModel(
                 _rssStarState.value = favoriteRepository.find(args.origin, link)
                 rssArticle = _rssStarState.value?.toRssArticle()
                     ?: articleRepository.findByLink(args.origin, link)
+                updateCanPlayVideo()
                 val article = rssArticle ?: return@execute
                 if (!article.description.isNullOrBlank()) {
                     _contentState.value = article.description!!
@@ -144,9 +172,14 @@ class ReadRssViewModel(
                     title = rssSource!!.sourceName
                 }
                 rssArticle = article
+                updateCanPlayVideo()
                 loadContent(article, ruleContent)
             }
         }
+    }
+
+    private fun updateCanPlayVideo() {
+        _canPlayVideo.value = canPlayRssVideo(rssSource?.type, rssArticle)
     }
 
     private suspend fun loadUrl(url: String, baseUrl: String) {
@@ -195,16 +228,24 @@ class ReadRssViewModel(
     }
 
     fun refresh(finish: () -> Unit) {
+        val source = rssSource ?: run {
+            appCtx.toastOnUi("订阅源不存在")
+            finish.invoke()
+            return
+        }
+        if (source.singleUrl == true) {
+            finish.invoke()
+            return
+        }
         rssArticle?.let { article ->
-            rssSource?.let {
-                val ruleContent = it.ruleContent
+            val ruleContent = source.ruleContent
+            if (shouldPreserveRssArticleOnRefresh(source.ruleDescription, ruleContent)) {
                 if (!ruleContent.isNullOrBlank()) {
                     loadContent(article, ruleContent)
                 } else {
                     finish.invoke()
                 }
-            } ?: let {
-                appCtx.toastOnUi("订阅源不存在")
+            } else {
                 finish.invoke()
             }
         } ?: finish.invoke()

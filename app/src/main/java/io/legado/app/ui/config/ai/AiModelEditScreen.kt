@@ -13,6 +13,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -34,6 +35,7 @@ import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
@@ -47,19 +49,11 @@ fun AiModelEditRouteScreen(
         parameters = { parametersOf(providerId, modelProfileId) }
     )
 ) {
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        viewModel.onIntent(AiModelEditIntent.LocalNetworkPermissionResult(granted))
-    }
     AiModelEditScreen(
         state = viewModel.uiState.collectAsStateWithLifecycle().value,
         effects = viewModel.effects,
         onIntent = viewModel::onIntent,
-        onBackClick = onBackClick,
-        onRequestLocalNetworkPermission = {
-            permissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        }
+        onBackClick = onBackClick
     )
 }
 
@@ -69,8 +63,7 @@ fun AiModelEditScreen(
     state: AiModelEditUiState,
     effects: Flow<AiModelEditEffect>,
     onIntent: (AiModelEditIntent) -> Unit,
-    onBackClick: () -> Unit,
-    onRequestLocalNetworkPermission: () -> Unit,
+    onBackClick: () -> Unit
 ) {
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -107,12 +100,26 @@ fun AiModelEditScreen(
         currentLabel = stringResource(R.string.ai_current_value, formatTokenLimit(state.maxOutputTokens))
     )
 
+    val scope = rememberCoroutineScope()
+    val localNetworkDeniedMessage = stringResource(R.string.ai_local_network_permission_denied)
+    // Android 17+ 访问局域网内的 AI 服务需要本地网络权限，授权后重试测试连接。
+    val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onIntent(AiModelEditIntent.TestConnection)
+        } else {
+            scope.launch { snackbarHostState.showSnackbar(localNetworkDeniedMessage) }
+        }
+    }
+
     LaunchedEffect(Unit) {
         effects.collectLatest { effect ->
             when (effect) {
                 is AiModelEditEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
                 AiModelEditEffect.NavigateBack -> onBackClick()
-                AiModelEditEffect.RequestLocalNetworkPermission -> onRequestLocalNetworkPermission()
+                AiModelEditEffect.RequestLocalNetworkPermission ->
+                    localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             }
         }
     }

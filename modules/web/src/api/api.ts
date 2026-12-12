@@ -71,20 +71,26 @@ const saveBookProgressWithBeacon = (bookProgress: BookProgress) => {
 
 const getBookShelf = () => ajax.get<LeagdoApiResponse<Book[]>>('getBookshelf')
 
-const getChapterList = (/** @type {string} */ bookUrl: string) =>
+const getChapterList = (bookUrl: string, signal?: AbortSignal) =>
   ajax.get<LeagdoApiResponse<BookChapter[]>>(
     'getChapterList?url=' + encodeURIComponent(bookUrl),
+    { signal },
   )
+
+export type ReaderWebParagraph = { html: string; start: number; endExclusive: number }
+export type ReaderWebChapter = { title: string; characterCount: number; paragraphs: ReaderWebParagraph[] }
 
 const getBookContent = (
   /** @type {string} */ bookUrl: string,
   /** @type {number} */ chapterIndex: number,
+  signal?: AbortSignal,
 ) =>
-  ajax.get<LeagdoApiResponse<string>>(
-    'getBookContent?url=' +
+  ajax.get<LeagdoApiResponse<ReaderWebChapter>>(
+    'getBookContent?format=semantic&url=' +
       encodeURIComponent(bookUrl) +
       '&index=' +
       chapterIndex,
+    { signal },
   )
 
 // webSocket

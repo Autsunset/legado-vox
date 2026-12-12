@@ -5,6 +5,7 @@
         <item>音频</item>
         <item>图片</item>
         <item>文件</item>
+        <item>视频</item>
     </string-array>
 
     <string-array name="layout_type">
@@ -147,6 +148,7 @@
         <item>@string/bookshelf_px_3</item>
         <item>@string/bookshelf_px_4</item>
         <item>@string/bookshelf_px_5</item>
+        <item>@string/bookshelf_px_6</item>
     </string-array>
 
     <string-array name="bookshelf_layout">
@@ -162,7 +164,7 @@
         <item>草野</item>
         <item>柠檬</item>
         <item>黑白</item>
-        <item>电子书</item>
+        <item>电纸书</item>
         <item>晴空</item>
         <item>八月</item>
         <item>新浪潮</item>
@@ -176,9 +178,9 @@
 
     <string-array name="tabletInterface">
         <item>自动</item>
-        <item>总是</item>
-        <item>横屏时</item>
-        <item>关闭</item>
+        <item>侧栏导航（空间足够时）</item>
+        <item>横向窗口使用侧栏</item>
+        <item>底部导航</item>
     </string-array>
 
     <string-array name="paletteStyle">
@@ -196,6 +198,7 @@
     <string-array name="composeEngine">
         <item>Material Design</item>
         <item>Miuix</item>
+        <item>Mochi</item>
     </string-array>
 
     <string-array name="customMode">

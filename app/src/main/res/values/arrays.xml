@@ -10,6 +10,7 @@
 		<item>Audio</item>
 		<item>Image</item>
 		<item>File</item>
+		<item>Video</item>
 	</string-array>
 
 	<string-array name="layout_type">
@@ -40,6 +41,7 @@
 		<item>@string/bookshelf_px_3</item>
 		<item>@string/bookshelf_px_4</item>
 		<item>@string/bookshelf_px_5</item>
+		<item>@string/bookshelf_px_6</item>
 	</string-array>
 
 	<string-array name="indent">
@@ -73,7 +75,7 @@
 		<item>Grassland</item>
 		<item>Lemon</item>
 		<item>Black &amp; White</item>
-		<item>Elink</item>
+		<item>E-Ink</item>
 		<item>Clear Sky</item>
 		<item>August</item>
 		<item>New Wave</item>
@@ -145,6 +147,12 @@
 	<string-array name="progress_bar_behavior_title">
 		<item>@string/adjust_chapter_page</item>
 		<item>@string/adjust_chapter_index</item>
+	</string-array>
+
+	<string-array name="bookmark_badge_position_title">
+		<item>@string/bookmark_badge_position_top_start</item>
+		<item>@string/bookmark_badge_position_top_end</item>
+		<item>@string/bookmark_badge_position_custom</item>
 	</string-array>
 
 	<string-array name="brightness_bar_mode_title">
@@ -221,9 +229,9 @@
 
 	<string-array name="tabletInterface">
 		<item>Auto</item>
-		<item>Always</item>
-		<item>Landscape Mode</item>
-		<item>Off</item>
+        <item>Sidebar when space permits</item>
+        <item>Sidebar in landscape windows</item>
+        <item>Bottom navigation</item>
 	</string-array>
 
     <string-array name="top_bar_button_style">
@@ -262,6 +270,7 @@
 	<string-array name="composeEngine">
         <item>Material Design</item>
         <item>Miuix</item>
+        <item>Mochi</item>
     </string-array>
 
     <string-array name="customMode">
@@ -307,6 +316,18 @@
 		<item>beta_releaseA_version</item>
 	</string-array>
 
+	<string-array name="update_endpoint">
+		<item>@string/update_endpoint_auto</item>
+		<item>@string/update_endpoint_github</item>
+		<item>@string/update_endpoint_mirror</item>
+	</string-array>
+
+	<string-array name="update_endpoint_value">
+		<item>auto</item>
+		<item>github</item>
+		<item>mirror</item>
+	</string-array>
+
 	<string-array name="tip_color">
 		<item>Same color as content</item>
 		<item>Customize</item>
@@ -325,6 +346,7 @@
 		<item>@string/bookshelf_px_3</item>
 		<item>@string/bookshelf_px_4</item>
 		<item>@string/bookshelf_px_5</item>
+		<item>@string/bookshelf_px_6</item>
 	</string-array>
 
 	<string-array name="bookshelf_layout">

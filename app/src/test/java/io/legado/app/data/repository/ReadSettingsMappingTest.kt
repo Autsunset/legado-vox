@@ -14,11 +14,31 @@ import kotlin.reflect.full.primaryConstructor
 class ReadSettingsMappingTest {
 
     @Test
-    fun `gateway 持久化映射覆盖 ReadSettings 全部 108 个字段`() {
+    fun `旧亮度键仍可读取但只写入独立键`() {
+        val repository = ReadSettingsRepository(
+            settingsRepository = SettingsRepository(),
+            preferencesFlow = MutableStateFlow(mutablePreferencesOf()),
+        )
+        val legacy = mapOf(
+            PreferKey.showBrightnessView to "2",
+            PreferKey.brightnessVwPos to "0",
+        ).toTestPreferences()
+        val settings = with(repository) { legacy.toReadSettings() }
+
+        assertEquals("2", settings.showBrightnessView)
+        assertEquals("0", settings.brightnessVwPos)
+        assertEquals("2", settings.toGatewayPrefMap()[PreferKey.readBrightnessMode])
+        assertEquals("0", settings.toGatewayPrefMap()[PreferKey.readBrightnessControlPosition])
+        assertFalse(settings.toGatewayPrefMap().containsKey(PreferKey.showBrightnessView))
+        assertFalse(settings.toGatewayPrefMap().containsKey(PreferKey.brightnessVwPos))
+    }
+
+    @Test
+    fun `gateway 持久化映射覆盖 ReadSettings 全部 120 个字段`() {
         val actualKeys = ReadSettings().toGatewayPrefMap().keys
         val expectedKeys = ReadSettings().expectedGatewayPrefMap().keys
 
-        assertEquals(108, actualKeys.size)
+        assertEquals(120, actualKeys.size)
         assertEquals(expectedKeys, actualKeys)
     }
 
@@ -95,13 +115,17 @@ class ReadSettingsMappingTest {
         assertFalse(settings.readMenuIconShowText)
         assertTrue(settings.readMenuFloatingBottomBar)
         assertEquals(ReadMenuBlurStyle.Solid, settings.readMenuTopBarBlurStyle)
-        assertEquals(100, settings.readMenuBlurAlpha)
+        assertEquals(85, settings.readMenuBlurAlpha)
         assertEquals(1, settings.readMenuBorderWidth)
         assertEquals(3, settings.titleBarIconPosition)
         assertFalse(settings.showTitleBarIcons)
         assertFalse(settings.readMenuFloatingIconLiquidGlass)
         assertFalse(settings.showMenuIcon)
         assertFalse(settings.titleBarCompact)
+        assertEquals(10, settings.preDownloadNum)
+        assertEquals(0, settings.preDownloadNumPrev)
+        assertEquals(4, settings.themeGridColumns)
+        assertEquals(0, settings.paragraphCommentHeightPercent)
     }
 }
 
@@ -121,11 +145,16 @@ private fun readSettingsMappingSamples(): List<ReadSettings> {
         pageTouchSlop = 19,
         clickImgWay = "click-way",
         textSelectMenuConfig = "select-menu",
+        lastMarkingStyle = "marking-style",
         prevKeys = "previous-keys",
         nextKeys = "next-keys",
         fontFolder = "font-folder",
         systemTypefaces = 23,
+        paragraphBubblePackage = "sample-bubble",
+        forceSoftwareParagraphBubble = true,
+        paragraphCommentHeightPercent = 70,
         preDownloadNum = 29,
+        preDownloadNumPrev = 7,
         menuAlpha = 1001,
         expandTextMenu = true,
         showSelectMenuIcon = false,
@@ -133,7 +162,9 @@ private fun readSettingsMappingSamples(): List<ReadSettings> {
         tocUiUseReplace = true,
         tocCountWords = false,
         useNewTocSheet = false,
+        maxLengthWithNoToc = 3000,
         readStyleSelect = 1007,
+        themeGridColumns = 6,
         comicStyleSelect = 1008,
         shareLayout = true,
         readBarStyleFollowPage = true,
@@ -206,10 +237,15 @@ private fun readSettingsMappingSamples(): List<ReadSettings> {
         base.copy(swipeToAddBookmark = true),
         base.copy(bookmarkBadgeImage = "badge.svg"),
         base.copy(bookmarkBadgeSize = 24),
+        base.copy(bookmarkBadgePosition = "custom"),
+        base.copy(bookmarkBadgeOffsetX = 48),
+        base.copy(bookmarkBadgeOffsetY = 120),
         base.copy(sliderVibrator = true),
         base.copy(selectVibrator = true),
         base.copy(autoChangeSource = false),
         base.copy(autoSuggestDayNight = true),
+        base.copy(readingAnchorEnabled = false),
+        base.copy(readAloudDetachReminderEnabled = true),
         base.copy(selectText = false),
         base.copy(noAnimScrollPage = true),
         base.copy(optimizeRender = true),
@@ -236,8 +272,8 @@ private fun ReadSettings.expectedGatewayPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.textBottomJustify to textBottomJustify,
     PreferKey.adaptSpecialStyle to adaptSpecialStyle,
     PreferKey.useZhLayout to useZhLayout,
-    PreferKey.showBrightnessView to showBrightnessView,
-    PreferKey.brightnessVwPos to brightnessVwPos,
+    PreferKey.readBrightnessMode to showBrightnessView,
+    PreferKey.readBrightnessControlPosition to brightnessVwPos,
     PreferKey.brightness to readBrightness,
     PreferKey.brightnessAuto to brightnessAuto,
     PreferKey.useUnderline to useUnderline,
@@ -251,11 +287,16 @@ private fun ReadSettings.expectedGatewayPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.swipeToAddBookmark to swipeToAddBookmark,
     PreferKey.bookmarkBadgeImage to bookmarkBadgeImage,
     PreferKey.bookmarkBadgeSize to bookmarkBadgeSize,
+    PreferKey.bookmarkBadgePosition to bookmarkBadgePosition,
+    PreferKey.bookmarkBadgeOffsetX to bookmarkBadgeOffsetX,
+    PreferKey.bookmarkBadgeOffsetY to bookmarkBadgeOffsetY,
     PreferKey.pageTouchSlop to pageTouchSlop,
     PreferKey.sliderVibrator to sliderVibrator,
     PreferKey.selectVibrator to selectVibrator,
     PreferKey.autoChangeSource to autoChangeSource,
     PreferKey.autoSuggestDayNight to autoSuggestDayNight,
+    PreferKey.readingAnchorEnabled to readingAnchorEnabled,
+    PreferKey.readAloudDetachReminderEnabled to readAloudDetachReminderEnabled,
     PreferKey.selectText to selectText,
     PreferKey.noAnimScrollPage to noAnimScrollPage,
     PreferKey.clickImgWay to clickImgWay,
@@ -264,17 +305,24 @@ private fun ReadSettings.expectedGatewayPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.expandTextMenu to expandTextMenu,
     PreferKey.showSelectMenuIcon to showSelectMenuIcon,
     PreferKey.textSelectMenuConfig to textSelectMenuConfig,
+    PreferKey.lastMarkingStyle to lastMarkingStyle,
     PreferKey.showReadTitleAddition to showReadTitleAddition,
     PreferKey.autoReadSpeed to autoReadSpeed,
     PreferKey.systemTypefaces to systemTypefaces,
+    PreferKey.paragraphBubblePackage to paragraphBubblePackage,
+    PreferKey.forceSoftwareParagraphBubble to forceSoftwareParagraphBubble,
+    PreferKey.paragraphCommentHeightPercent to paragraphCommentHeightPercent,
     PreferKey.preDownloadNum to preDownloadNum,
+    PreferKey.preDownloadNumPrev to preDownloadNumPrev,
     PreferKey.prevKeys to prevKeys,
     PreferKey.nextKeys to nextKeys,
     PreferKey.tocUiUseReplace to tocUiUseReplace,
     PreferKey.tocCountWords to tocCountWords,
     PreferKey.useNewTocSheet to useNewTocSheet,
+    PreferKey.maxLengthWithNoToc to maxLengthWithNoToc,
     PreferKey.readUrlOpenInBrowser to readUrlInBrowser,
     PreferKey.readStyleSelect to readStyleSelect,
+    PreferKey.themeGridColumns to themeGridColumns,
     PreferKey.comicStyleSelect to comicStyleSelect,
     PreferKey.shareLayout to shareLayout,
     PreferKey.readBarStyleFollowPage to readBarStyleFollowPage,

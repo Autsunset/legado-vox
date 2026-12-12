@@ -1,11 +1,7 @@
 package io.legado.app.ui.replace
 
-import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
-import java.util.UUID
-
-@Serializable
-object ReplaceRuleRoute : NavKey
+import kotlin.uuid.Uuid
 
 @Serializable
 data class ReplaceEditRoute(
@@ -15,5 +11,5 @@ data class ReplaceEditRoute(
     val scope: String? = null,
     val isScopeTitle: Boolean = false,
     val isScopeContent: Boolean = false,
-    val sessionId: String = UUID.randomUUID().toString()
-) : NavKey
+    val sessionId: String = Uuid.random().toString()
+)

@@ -21,6 +21,15 @@ internal val alwaysIgnoredPreferenceKeys = setOf(
     PreferKey.audioPlayWakeLock,
     LocalPreferencesKeys.PASSWORD.name,
     LocalPreferencesKeys.MIGRATED_TO_SETTINGS.name,
+    // 私密内容解锁的派生凭据。salt + verifier 是"可离线爆破的产物"：密码往往很短，
+    // PBKDF2 的迭代次数挡不住 GPU，进云备份等于把口令强度降了一个数量级。
+    // 生物信封（含 iv）与开关同样排除：换了设备 Keystore 密钥并不通用，导出只会得到一个
+    // "开关亮着、信封解不开"的假状态，不如让用户在新设备上重新开启一次。
+    LocalPreferencesKeys.PRIVATE_PASSWORD_SALT.name,
+    LocalPreferencesKeys.PRIVATE_PASSWORD_VERIFIER.name,
+    LocalPreferencesKeys.PRIVATE_BIOMETRIC_ENABLED.name,
+    LocalPreferencesKeys.PRIVATE_BIOMETRIC_ENVELOPE.name,
+    LocalPreferencesKeys.PRIVATE_BIOMETRIC_IV.name,
 )
 
 /**
@@ -83,13 +92,15 @@ object BackupConfig {
     private const val dbKeyHighlightTagRule = "highlightTagRule"
     private const val dbKeyTagGroupRule = "tagGroupRule"
     private const val dbKeyServer = "server"
+    private const val dbKeyBookSeries = "bookSeries"
 
     val dbIgnoreKeys = arrayOf(
         dbKeyBookmark, dbKeyBookGroup, dbKeyBookSource, dbKeyRssSource,
         dbKeyRssStar, dbKeyReplaceRule, dbKeyReadRecord, dbKeySearchHistory,
         dbKeySourceSub, dbKeyTxtTocRule, dbKeyHttpTts, dbKeyKeyboardAssists,
         dbKeyDictRule, dbKeyHomepageModules, dbKeyHomepageCustomSets,
-        dbKeyHighlightRule, dbKeyHighlightTagRule, dbKeyTagGroupRule, dbKeyServer
+        dbKeyHighlightRule, dbKeyHighlightTagRule, dbKeyTagGroupRule, dbKeyServer,
+        dbKeyBookSeries
     )
 
     val dbIgnoreTitle = arrayOf(
@@ -111,7 +122,8 @@ object BackupConfig {
         appCtx.getString(R.string.highlight_rule_config),
         appCtx.getString(R.string.highlight_tag_config),
         appCtx.getString(R.string.tag_group_rules),
-        appCtx.getString(R.string.server_config)
+        appCtx.getString(R.string.server_config),
+        appCtx.getString(R.string.bookshelf_series)
     )
 
     val backupDbIgnoreKeys = dbIgnoreKeys
@@ -192,6 +204,8 @@ object BackupConfig {
         PreferKey.hideStatusBar,
         PreferKey.hideNavigationBar,
         PreferKey.autoReadSpeed,
+        PreferKey.readBrightnessMode,
+        PreferKey.readBrightnessControlPosition,
         PreferKey.clickActionTL,
         PreferKey.clickActionTC,
         PreferKey.clickActionTR,
@@ -250,8 +264,12 @@ object BackupConfig {
     )
 
     private val themePrefKeys = arrayOf(
+        PreferKey.appTheme,
+        PreferKey.pureBlack,
         PreferKey.cPrimary,
         PreferKey.cNPrimary,
+        PreferKey.cAccent,
+        PreferKey.cNAccent,
         PreferKey.bgImage,
         PreferKey.bgImageBlurring,
         PreferKey.bgImageN,
@@ -263,6 +281,9 @@ object BackupConfig {
         PreferKey.paletteStyle,
         PreferKey.materialVersion,
         PreferKey.composeEngine,
+        PreferKey.navigationAnimationStyle,
+        PreferKey.textAnimationLevel,
+        PreferKey.eInkGlobalMode,
         PreferKey.customContrast,
         PreferKey.customMode,
         PreferKey.useMiuixMonet,
@@ -276,13 +297,22 @@ object BackupConfig {
         PreferKey.topBarBlurAlpha,
         PreferKey.bottomBarBlurAlpha,
         PreferKey.bottomBarLensRadius,
+        // 浮动底栏与液态玻璃（主题设置的顶栏/底栏面板可改）
+        PreferKey.useFloatingBottomBar,
+        PreferKey.useFloatingBottomBarLiquidGlass,
         PreferKey.useFlexibleTopAppBar,
         PreferKey.topBarButtonStyle,
         PreferKey.mergeTopBarActions,
+        PreferKey.mochiTopBarLiquidGlass,
+        PreferKey.mochiScrollEdgeBlurEnabled,
+        PreferKey.miuixTopBarLiquidGlass,
+        PreferKey.useHyperOs4Components,
         PreferKey.bookInfoFollowCoverColor,
         PreferKey.bookInfoBackgroundBlur,
         PreferKey.bookInfoNetworkCoverBackground,
         PreferKey.bookInfoDefaultCoverBackground,
+        PreferKey.bookInfoAuthorSearchFallback,
+        PreferKey.bookInfoInputColor,
         PreferKey.cBackground,
         PreferKey.cBBackground,
         PreferKey.cNBackground,
@@ -302,6 +332,45 @@ object BackupConfig {
         PreferKey.eyeProtectionSchedule,
         PreferKey.eyeProtectionStartTime,
         PreferKey.eyeProtectionEndTime,
+        // 字体与预测返回
+        PreferKey.fontScale,
+        PreferKey.appFontPath,
+        PreferKey.isPredictiveBackEnabled,
+        // 卡片圆角/边框与分组样式
+        PreferKey.overrideBaseCardCornerRadius,
+        PreferKey.baseCardCornerRadius,
+        PreferKey.overrideBaseCardBorder,
+        PreferKey.baseCardBorderWidth,
+        PreferKey.baseCardBorderColor,
+        PreferKey.baseCardBorderColorNight,
+        PreferKey.disableSplicedColumnGroupCornerRadius,
+        // 分隔线
+        PreferKey.enableItemDivider,
+        PreferKey.itemDividerWidth,
+        PreferKey.itemDividerLength,
+        PreferKey.itemDividerColor,
+        // 容器背景图与透明度
+        PreferKey.enableContainerBackgroundImage,
+        PreferKey.appColumnBackgroundOpacity,
+        PreferKey.glassCardBackgroundOpacity,
+        PreferKey.largeContainerBackgroundImageLight,
+        PreferKey.largeContainerBackgroundImageDark,
+        PreferKey.itemBackgroundImageLight,
+        PreferKey.itemBackgroundImageDark,
+        // 自定义标签色
+        PreferKey.enableCustomTagColors,
+        PreferKey.customTagColors,
+        // 底部导航自定义图标（缺组会导致恢复后被清空）
+        PreferKey.navIconHome,
+        PreferKey.navIconBookshelf,
+        PreferKey.navIconExplore,
+        PreferKey.navIconRss,
+        PreferKey.navIconMy,
+        PreferKey.navIconHomeSelected,
+        PreferKey.navIconBookshelfSelected,
+        PreferKey.navIconExploreSelected,
+        PreferKey.navIconRssSelected,
+        PreferKey.navIconMySelected,
     )
 
     private val bookshelfPrefKeys = arrayOf(
@@ -329,6 +398,8 @@ object BackupConfig {
         PreferKey.bookshelfTitleCenter,
         PreferKey.bookshelfTitleMaxLines,
         PreferKey.bookshelfCoverShadow,
+        PreferKey.bookshelfDimensionalShelf,
+        PreferKey.bookshelfHeaderStyle,
         PreferKey.bookshelfSearchActionDirectToSearch,
         PreferKey.bookshelfCardColor,
         PreferKey.bookshelfCardColorDark,
@@ -336,9 +407,15 @@ object BackupConfig {
         PreferKey.bookshelfGroupCoverCount,
         PreferKey.bookshelfListCoverWidth,
         PreferKey.bookshelfGridCoverWidth,
+        PreferKey.bookshelfGridFixedColumns,
+        PreferKey.bookshelfGridFixedCoverWidth,
+        PreferKey.bookshelfGridImmersive,
         PreferKey.bookshelfRefreshingLimit,
         PreferKey.bookshelfShowIntro,
         PreferKey.bookshelfShowTag,
+        PreferKey.bookshelfShowCustomTags,
+        PreferKey.bookshelfShowSourceTags,
+        PreferKey.bookshelfShowWordCount,
         PreferKey.bookshelfShowLatestChapter,
         PreferKey.bookshelfIntroMaxLines
     )
@@ -348,6 +425,8 @@ object BackupConfig {
         PreferKey.mangaScrollMode,
         PreferKey.webtoonSidePaddingDp,
         PreferKey.mangaPreDownloadNum,
+        PreferKey.mangaChapterPrefetchCount,
+        PreferKey.mangaAutoOfflineCache,
         PreferKey.mangaAutoPageSpeed,
         PreferKey.mangaFooterConfig,
         PreferKey.disableClickScroll,

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
 import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.constant.AppLog
@@ -13,6 +14,8 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookGroup
+import io.legado.app.data.entities.BookMarking
+import io.legado.app.data.entities.BookSeries
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.DictRule
@@ -32,23 +35,31 @@ import io.legado.app.data.entities.TagGroupRule
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.readRecord.ReadRecord
 import io.legado.app.data.entities.readRecord.ReadRecordDetail
+import io.legado.app.data.entities.readRecord.ReadRecordIdentity
 import io.legado.app.data.entities.readRecord.ReadRecordSession
+import io.legado.app.data.repository.ReadRecordRepository
 import io.legado.app.domain.gateway.AppLocaleGateway
 import io.legado.app.domain.gateway.ReadStyleGateway
-import io.legado.app.ui.book.read.ConfigUpdateAction
-import io.legado.app.ui.book.read.ReadConfigUpdateBus
+import io.legado.app.data.repository.HttpTtsRepository
+import io.legado.app.data.entities.ReadAloudVoiceEntity
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.LauncherIconHelp
+import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.readaloud.speech.HttpTtsCatalogParser
 import io.legado.app.help.book.upType
 import io.legado.app.help.config.AppConfigStore
+import io.legado.app.help.config.BubblePackageManager
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.SettingsWriter
 import io.legado.app.help.config.ThemeConfigStore
+import io.legado.app.help.config.parseReadStyleConfig
+import io.legado.app.help.config.validateReadStyleConfigListForRestore
 import io.legado.app.model.BookCover
 import io.legado.app.model.localBook.LocalBook
-import io.legado.app.ui.config.otherConfig.OtherConfig
+import io.legado.app.ui.book.read.ConfigUpdateAction
+import io.legado.app.ui.book.read.ReadConfigUpdateBus
 import io.legado.app.utils.ACache
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
@@ -61,6 +72,7 @@ import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.isUri
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -71,6 +83,7 @@ import org.xmlpull.v1.XmlPullParserFactory
 import splitties.init.appCtx
 import java.io.File
 import java.io.FileInputStream
+import java.util.UUID
 
 /**
  * 恢复
@@ -78,6 +91,9 @@ import java.io.FileInputStream
 object Restore : KoinComponent {
 
     private const val TAG = "Restore"
+    // 阅读器当前只使用本地记录分区。旧版备份可能保留设备 Android ID，
+    // 恢复时须归一化，否则同一本书会因 deviceId 不同而显示为两条记录。
+    private const val LOCAL_READ_RECORD_DEVICE_ID = ""
 
     suspend fun restore(context: Context, uri: Uri) {
         BackupRestoreLock.withLock {
@@ -143,6 +159,7 @@ object Restore : KoinComponent {
                 }
             }
         }
+        // 书签与划线/想法笔记（book_marks）视为一体，统一受既有 bookmark 忽略项控制
         if (BackupConfig.dbIsNotIgnored("bookmark")) {
             fileToListT<Bookmark>(path, "bookmark.json")?.let {
                 try {
@@ -150,10 +167,24 @@ object Restore : KoinComponent {
                 } catch (_: SQLiteConstraintException) {
                 }
             }
+            fileToListT<BookMarking>(path, "bookMarking.json")?.let {
+                try {
+                    appDb.bookMarkingDao.insert(*it.toTypedArray())
+                } catch (_: SQLiteConstraintException) {
+                }
+            }
         }
         if (BackupConfig.dbIsNotIgnored("bookGroup")) {
             fileToListT<BookGroup>(path, "bookGroup.json")?.let {
                 appDb.bookGroupDao.replaceAll(it)
+            }
+        }
+        // 系列独立封面：旧备份里没有这个文件，取不到时保持现有封面不动
+        if (BackupConfig.dbIsNotIgnored("bookSeries")) {
+            fileToListT<BookSeries>(path, "bookSeries.json")?.let { seriesList ->
+                // Gson 反序列化不走构造器，缺字段时 name 可能是 null，主键为空的行直接跳过
+                seriesList.filter { !it.name.isNullOrBlank() }
+                    .forEach { appDb.bookSeriesDao.upsert(it) }
             }
         }
         if (BackupConfig.dbIsNotIgnored("bookSource")) {
@@ -190,6 +221,8 @@ object Restore : KoinComponent {
             fileToListT<ReplaceRule>(path, "replaceRule.json")?.let {
                 try {
                     appDb.replaceRuleDao.insert(*it.toTypedArray())
+                    // 恢复不走 ReplaceRuleRepository，需显式失效净化规则缓存。
+                    ContentProcessor.upReplaceRules()
                 } catch (_: SQLiteConstraintException) {
                 }
             }
@@ -220,10 +253,7 @@ object Restore : KoinComponent {
         }
         if (BackupConfig.dbIsNotIgnored("httpTTS")) {
             fileToListT<HttpTTS>(path, "httpTTS.json")?.let {
-                try {
-                    appDb.httpTTSDao.insert(*it.toTypedArray())
-                } catch (_: SQLiteConstraintException) {
-                }
+                restoreHttpTtsCatalogs(path, "httpTTS.json", it)
             }
         }
         if (BackupConfig.dbIsNotIgnored("dictRule")) {
@@ -268,30 +298,21 @@ object Restore : KoinComponent {
             }
         }
         if (BackupConfig.dbIsNotIgnored("readRecord")) {
-            fileToListT<ReadRecord>(path, "readRecord.json")?.let {
-                it.forEach { readRecord ->
-                    try {
-                        restoreReadRecord(readRecord)
-                    } catch (_: SQLiteConstraintException) {
-                    }
+            appDb.withTransaction {
+                fileToListT<ReadRecord>(path, "readRecord.json")?.forEach { readRecord ->
+                    try { restoreReadRecord(readRecord) } catch (_: SQLiteConstraintException) { }
+                }
+                fileToListT<ReadRecordDetail>(path, "readRecordDetail.json")?.forEach { detail ->
+                    try { restoreReadRecordDetail(detail) } catch (_: SQLiteConstraintException) { }
+                }
+                fileToListT<ReadRecordSession>(path, "readRecordSession.json")?.forEach { session ->
+                    try { restoreReadRecordSession(session) } catch (_: SQLiteConstraintException) { }
                 }
             }
-            fileToListT<ReadRecordDetail>(path, "readRecordDetail.json")?.let {
-                it.forEach { detail ->
-                    try {
-                        restoreReadRecordDetail(detail)
-                    } catch (_: SQLiteConstraintException) {
-                    }
-                }
-            }
-            fileToListT<ReadRecordSession>(path, "readRecordSession.json")?.let {
-                it.forEach { session ->
-                    try {
-                        restoreReadRecordSession(session)
-                    } catch (_: SQLiteConstraintException) {
-                    }
-                }
-            }
+            reconcileReadRecordAliases()
+            // 会话导入按身份去重（幂等），汇总/明细取较大值后按会话重算，
+            // 避免同一备份重复导入导致阅读时长翻倍。
+            get<ReadRecordRepository>().reconcileRestoredReadRecordTotals()
         }
         if (BackupConfig.dbIsNotIgnored("server")) {
             File(path, "servers.json").takeIf {
@@ -339,10 +360,11 @@ object Restore : KoinComponent {
             AppLog.put("恢复封面规则出错\n${it.localizedMessage}", it)
         }
         if (!BackupConfig.ignoreReadConfig) {
-            //恢复阅读界面配置
+            //恢复阅读界面配置：先校验备份文件内容可解析且非空，避免损坏文件覆盖本地已有配置
             File(path, ReadBookConfig.configFileName).takeIf {
                 it.exists()
             }?.runCatching {
+                validateReadStyleConfigListForRestore(GSON, readText()).getOrThrow()
                 FileUtils.copyFileAtomic(this, ReadBookConfig.configFilePath)
             }?.onFailure {
                 AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
@@ -350,25 +372,27 @@ object Restore : KoinComponent {
             File(path, ReadBookConfig.shareConfigFileName).takeIf {
                 it.exists()
             }?.runCatching {
+                parseReadStyleConfig(GSON, readText()).getOrThrow()
                 FileUtils.copyFileAtomic(this, ReadBookConfig.shareConfigFilePath)
             }?.onFailure {
                 AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
             }
-            // 两个文件都落地后再整体重读：分开重读会让 shareConfig 的兜底
-            // （configList[5]）取到还没被覆盖的旧列表。refresh 顺带发布 state。
-            get<ReadStyleGateway>().refresh()
-            // refresh 只重建 Compose 侧 state；阅读器开着时渲染层的两份快照（RenderStyle/
-            // TipStyle）与已排版内容不会跟着刷新，得走配置总线让 controller 重建并重排。
-            // 阅读器没开时无人消费，重开由 ReadView.init 的重建入口兜底。
-            ReadConfigUpdateBus.post(
-                setOf(
-                    ConfigUpdateAction.UpdateBackground,
-                    ConfigUpdateAction.UpdateStyle,
-                    ConfigUpdateAction.ReloadContent,
-                    ConfigUpdateAction.RebuildWholeBookPageIndex,
-                )
-            )
         }
+        // 恢复段评气泡包：新版备份是整棵 bubblePackages/ 目录，走目录事务整体替换；
+        // 旧版备份（bubblePackages.zip）仍按逐包原子安装合并，老备份不能失效。
+        val bubbleDir = File(path, Backup.bubblePackagesDirName)
+        if (bubbleDir.isDirectory) {
+            runCatching { restoreBubblePackageTree(bubbleDir) }.onFailure {
+                AppLog.put("恢复段评气泡出错\n${it.localizedMessage}", it)
+            }
+        } else {
+            File(path, Backup.legacyBubblePackagesFileName).takeIf { it.exists() }?.runCatching {
+                restoreBubblePackages(this)
+            }?.onFailure {
+                AppLog.put("恢复段评气泡出错\n${it.localizedMessage}", it)
+            }
+        }
+
         // 恢复配置文件 (手动解析 XML，替代反射逻辑)
         val configFile = File(path, "config.xml")
         if (configFile.exists()) {
@@ -381,15 +405,85 @@ object Restore : KoinComponent {
                 AppLog.put("恢复配置 XML 出错\n${e.localizedMessage}", e)
             }
         }
+        if (!BackupConfig.ignoreReadConfig) {
+            // 两个阅读配置文件与 config.xml（含 readStyleSelect / shareLayout）都落地后再整体重读，
+            // 既避免 shareConfig 兜底取到旧列表，也保证发布的样式状态与恢复后的选中样式、共享开关一致。
+            get<ReadStyleGateway>().refresh()
+            // refresh 只重建 Compose 侧 state；阅读器开着时渲染层的两份快照（RenderStyle/
+            // TipStyle）与已排版内容不会跟着刷新，得走配置总线让 controller 重建并重排。
+            // 阅读器没开时无人消费，重开后由 Compose 阅读路由的分页重建入口兜底。
+            ReadConfigUpdateBus.post(
+                setOf(
+                    ConfigUpdateAction.UpdateBackground,
+                    ConfigUpdateAction.UpdateStyle,
+                    ConfigUpdateAction.ReloadContent,
+                    ConfigUpdateAction.RebuildWholeBookPageIndex,
+                )
+            )
+        }
 
         appCtx.toastOnUi(R.string.restore_success)
         withContext(Main) {
             delay(100)
-            get<AppLocaleGateway>().setLanguage(OtherConfig.language)
+            get<AppLocaleGateway>().apply { setLanguage(currentLanguage) }
             if (!BuildConfig.DEBUG) {
                 LauncherIconHelp.changeIcon(appCtx.getPrefString(PreferKey.launcherIcon))
             }
             ThemeConfigStore.applyDayNight(appCtx)
+        }
+    }
+
+    /**
+     * 目录式恢复（新版备份）：把备份里的包拷进 `rootDir` 同分区的暂存树，再由
+     * [BubblePackageManager.replacePackageTree] 整棵替换。事务失败会回滚旧树；
+     * 任何一包清单不合格都整体拒绝，不会留下半套包。
+     */
+    private suspend fun restoreBubblePackageTree(sourceDir: File) = withContext(IO) {
+        val parentDir = BubblePackageManager.rootDir.parentFile
+            ?: error("bubble package root has no parent")
+        parentDir.mkdirs()
+        val staging = File(parentDir, ".bubblePackages.restore-${UUID.randomUUID()}")
+            .apply { mkdirs() }
+        try {
+            sourceDir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith('.') }
+                ?.forEach { dir ->
+                    check(dir.copyRecursively(File(staging, dir.name), overwrite = true)) {
+                        "failed to stage ${dir.name}"
+                    }
+                }
+            if (staging.listFiles().isNullOrEmpty()) {
+                AppLog.put("恢复段评气泡：备份里没有可恢复的包")
+                return@withContext
+            }
+            BubblePackageManager.replacePackageTree(staging)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    /**
+     * 旧版备份（`bubblePackages.zip`）的恢复：解压到 rootDir 下的隐藏暂存目录（同分区才能走原子
+     * move），再逐个包校验清单后原子安装；坏包只记日志，不影响其余备份项。
+     */
+    private suspend fun restoreBubblePackages(zipFile: File) = withContext(IO) {
+        val rootDir = BubblePackageManager.rootDir.apply { mkdirs() }
+        val stagingRoot = File(rootDir, ".restore-${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            ZipUtils.unZipToPath(zipFile, stagingRoot)
+            val container = File(stagingRoot, "bubblePackages").takeIf { it.isDirectory }
+                ?: stagingRoot
+            container.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith('.') }
+                ?.forEach { staged ->
+                    runCatching { BubblePackageManager.installStagedPackage(staged) }
+                        .onFailure {
+                            AppLog.put("恢复气泡包失败：${staged.name}\n${it.localizedMessage}", it)
+                        }
+                }
+            BubblePackageManager.invalidateCurrentEntry()
+        } finally {
+            stagingRoot.deleteRecursively()
         }
     }
 
@@ -418,48 +512,92 @@ object Restore : KoinComponent {
         }
     }
 
+    /** 导入汇总记录时统一到本地分区，取已有与导入两者中的较大时长，保证重复导入幂等。 */
     private suspend fun restoreReadRecord(readRecord: ReadRecord) {
+        val localRecord = readRecord.copy(
+            deviceId = LOCAL_READ_RECORD_DEVICE_ID,
+            bookName = ReadRecordIdentity.bookName(readRecord.bookName),
+            bookAuthor = ReadRecordIdentity.author(readRecord.bookAuthor)
+        )
         val existing = appDb.readRecordDao.getReadRecord(
-            readRecord.deviceId,
-            readRecord.bookName,
-            readRecord.bookAuthor
+            localRecord.deviceId,
+            localRecord.bookName,
+            localRecord.bookAuthor
         )
         appDb.readRecordDao.insert(
             existing?.copy(
-                readTime = maxOf(existing.readTime, readRecord.readTime),
-                lastRead = maxOf(existing.lastRead, readRecord.lastRead)
-            ) ?: readRecord
+                readTime = maxOf(existing.readTime, localRecord.readTime),
+                lastRead = maxOf(existing.lastRead, localRecord.lastRead)
+            ) ?: localRecord
         )
     }
 
+    /** 导入每日详情时统一到本地分区，取已有与导入两者中的较大统计值，保证重复导入幂等。 */
     private suspend fun restoreReadRecordDetail(detail: ReadRecordDetail) {
+        val localDetail = detail.copy(
+            deviceId = LOCAL_READ_RECORD_DEVICE_ID,
+            bookName = ReadRecordIdentity.bookName(detail.bookName),
+            bookAuthor = ReadRecordIdentity.author(detail.bookAuthor)
+        )
         val existing = appDb.readRecordDao.getDetail(
-            detail.deviceId,
-            detail.bookName,
-            detail.bookAuthor,
-            detail.date
+            localDetail.deviceId,
+            localDetail.bookName,
+            localDetail.bookAuthor,
+            localDetail.date
         )
         appDb.readRecordDao.insertDetail(
             existing?.copy(
-                readTime = maxOf(existing.readTime, detail.readTime),
-                readWords = maxOf(existing.readWords, detail.readWords),
-                firstReadTime = minPositive(existing.firstReadTime, detail.firstReadTime),
-                lastReadTime = maxOf(existing.lastReadTime, detail.lastReadTime)
-            ) ?: detail
+                readTime = maxOf(existing.readTime, localDetail.readTime),
+                readWords = maxOf(existing.readWords, localDetail.readWords),
+                firstReadTime = minPositive(existing.firstReadTime, localDetail.firstReadTime),
+                lastReadTime = maxOf(existing.lastReadTime, localDetail.lastReadTime)
+            ) ?: localDetail
         )
     }
 
+    /** 导入会话时统一到本地分区，并按完整会话身份跳过已有副本。 */
     private suspend fun restoreReadRecordSession(session: ReadRecordSession) {
+        val localSession = session.copy(
+            deviceId = LOCAL_READ_RECORD_DEVICE_ID,
+            bookName = ReadRecordIdentity.bookName(session.bookName),
+            bookAuthor = ReadRecordIdentity.author(session.bookAuthor)
+        )
         val existing = appDb.readRecordDao.getSession(
-            session.deviceId,
-            session.bookName,
-            session.bookAuthor,
-            session.startTime,
-            session.endTime
+            localSession.deviceId,
+            localSession.bookName,
+            localSession.bookAuthor,
+            localSession.bookUrl,
+            localSession.startTime,
+            localSession.endTime,
+            localSession.words
         )
         if (existing == null) {
-            appDb.readRecordDao.insertSession(session)
+            appDb.readRecordDao.insertSession(localSession)
         }
+    }
+
+    /** 导入完成后，将能唯一匹配书架作者的旧空作者记录迁移到规范作者。 */
+    private suspend fun reconcileReadRecordAliases() {
+        val repository = get<ReadRecordRepository>()
+        appDb.readRecordDao.all
+            .filter { it.bookAuthor.isBlank() }
+            .forEach { source ->
+                val authors = appDb.bookDao.findByName(source.bookName)
+                    .asSequence()
+                    .map { it.author.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .toList()
+                val author = authors.singleOrNull() ?: return@forEach
+                repository.mergeIndependentReadRecordsInto(
+                    targetRecord = ReadRecord(
+                        deviceId = source.deviceId,
+                        bookName = source.bookName,
+                        bookAuthor = ReadRecordIdentity.author(author),
+                    ),
+                    sourceRecords = listOf(source),
+                )
+            }
     }
 
     private fun minPositive(left: Long, right: Long): Long {
@@ -513,6 +651,29 @@ object Restore : KoinComponent {
             e.printStackTrace()
         }
         return map
+    }
+
+    /**
+     * 恢复源自带的发言人 / 情绪目录。
+     *
+     * `speakersJson` / `emotionsJson` 不写回源行，目录的权威副本在 `read_aloud_voices`，
+     * 所以只能拿原始文本再解析一次——光看反序列化出来的实体拿不到这两个字段。
+     */
+    private suspend fun restoreHttpTtsCatalogs(
+        path: String,
+        fileName: String,
+        sources: List<HttpTTS>,
+    ) {
+        val file = File(path, fileName)
+        if (!file.exists()) return
+        val drafts = HttpTtsCatalogParser.parseList(file.readText())
+        require(drafts.size == sources.size) { "httpTTS 目录条数与源条数不一致" }
+        val voicesFile = File(path, "httpTtsVoices.json")
+        val voices = if (voicesFile.exists()) {
+            // 不能把损坏的新备份当成旧备份忽略，否则会静默丢失排除状态。
+            GSON.fromJsonArray<ReadAloudVoiceEntity>(voicesFile.readText()).getOrThrow()
+        } else null
+        get<HttpTtsRepository>().restore(sources.zip(drafts), voices)
     }
 
     private inline fun <reified T> fileToListT(path: String, fileName: String): List<T>? {

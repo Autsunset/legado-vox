@@ -46,10 +46,11 @@ import io.legado.app.ui.widget.components.EmptyMessage
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.card.TextCard
+import io.legado.app.ui.widget.components.card.resolveBaseCardShape
 import io.legado.app.ui.widget.components.checkBox.CheckboxItem
 import io.legado.app.ui.widget.components.icon.AppIcon
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.menu.AppChoiceDropdown
+import io.legado.app.ui.widget.components.menu.AppChoiceOption
 import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressIndicator
 import io.legado.app.ui.widget.components.text.AnimatedTextLine
 import io.legado.app.ui.widget.components.text.AppText
@@ -59,6 +60,7 @@ import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 import io.legado.app.ui.widget.components.topbar.TopBarNavigationButton
 import io.legado.app.utils.toastOnUi
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 
@@ -157,7 +159,7 @@ private fun CharacterDetailContent(
     var dialogAliases by remember(state.aliasesText) { mutableStateOf(state.aliasesText) }
     var dialogRole by remember(state.role) { mutableStateOf(state.role) }
     var dialogVoiceGender by remember(state.voiceGender) { mutableStateOf(state.voiceGender) }
-    var dialogVoiceAgeBand by remember(state.voiceAgeBand) { mutableStateOf(state.voiceAgeBand) }
+    var dialogPool by remember(state.voicePool) { mutableStateOf(state.voicePool) }
 
     Column(
         modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -169,7 +171,7 @@ private fun CharacterDetailContent(
             avatarUri = state.avatarUri,
             roleDisplayName = state.role,
             voiceGender = state.voiceGender,
-            voiceAgeBand = state.voiceAgeBand,
+            voicePool = state.voicePool,
             tags = state.tags,
             onPickAvatar = onPickAvatar,
             onInfoClick = {
@@ -177,7 +179,7 @@ private fun CharacterDetailContent(
                 dialogAliases = state.aliasesText
                 dialogRole = state.role
                 dialogVoiceGender = state.voiceGender
-                dialogVoiceAgeBand = state.voiceAgeBand
+                dialogPool = state.voicePool
                 showProfileDialog = true
             },
         )
@@ -238,7 +240,7 @@ private fun CharacterDetailContent(
             onIntent(CharacterDetailIntent.SetAliasesText(dialogAliases))
             onIntent(CharacterDetailIntent.SetRole(dialogRole))
             onIntent(CharacterDetailIntent.SetVoiceGender(dialogVoiceGender))
-            onIntent(CharacterDetailIntent.SetVoiceAgeBand(dialogVoiceAgeBand))
+            onIntent(CharacterDetailIntent.SetVoicePool(dialogPool))
             showProfileDialog = false
         },
         dismissText = stringResource(R.string.cancel),
@@ -270,12 +272,19 @@ private fun CharacterDetailContent(
                     displayName = { voiceGenderDisplayName(it) },
                     onSelected = { dialogVoiceGender = it },
                 )
+                val poolOptions = buildList {
+                    add("")
+                    addAll(state.poolNames)
+                    if (dialogPool.isNotEmpty() && dialogPool !in state.poolNames) add(dialogPool)
+                }
                 ProfileVoiceTraitDropdown(
                     label = stringResource(R.string.character_voice_age_band),
-                    selected = dialogVoiceAgeBand,
-                    options = BookCharacterProfile.ALL_VOICE_AGE_BANDS,
-                    displayName = { voiceAgeBandDisplayName(it) },
-                    onSelected = { dialogVoiceAgeBand = it },
+                    selected = dialogPool,
+                    options = poolOptions,
+                    displayName = { pool ->
+                        pool.ifEmpty { stringResource(R.string.cast_unassigned) }
+                    },
+                    onSelected = { dialogPool = it },
                 )
             }
         },
@@ -291,15 +300,24 @@ private fun ProfileVoiceTraitDropdown(
     displayName: @Composable (String) -> String,
     onSelected: (String) -> Unit,
 ) {
-    var showDropdown by remember { mutableStateOf(false) }
+    val choices = options
+        .map { option -> AppChoiceOption(id = option, label = displayName(option)) }
+        .toImmutableList()
     AppText(
         text = label,
         style = LegadoTheme.typography.labelMedium,
         color = LegadoTheme.colorScheme.onSurfaceVariant
     )
-    Box {
+    AppChoiceDropdown(
+        options = choices,
+        selectedId = selected,
+        onSelect = onSelected,
+        title = label,
+        compact = true,
+        triggerShape = resolveBaseCardShape(),
+    ) {
         GlassCard(
-            onClick = { showDropdown = true },
+            modifier = this.modifier,
             containerColor = LegadoTheme.colorScheme.surfaceContainerLow
         ) {
             AnimatedTextLine(
@@ -307,14 +325,6 @@ private fun ProfileVoiceTraitDropdown(
                 style = LegadoTheme.typography.bodyMedium,
                 modifier = Modifier.padding(12.dp)
             )
-        }
-        RoundDropdownMenu(expanded = showDropdown, onDismissRequest = { showDropdown = false }) {
-            options.forEach { option ->
-                RoundDropdownMenuItem(text = displayName(option), onClick = {
-                    onSelected(option)
-                    showDropdown = false
-                })
-            }
         }
     }
 
@@ -359,29 +369,21 @@ private fun voiceGenderDisplayName(value: String): String = when (value) {
     else -> stringResource(R.string.voice_gender_unknown)
 }
 
-@Composable
-private fun voiceAgeBandDisplayName(value: String): String = when (value) {
-    BookCharacterProfile.VOICE_AGE_CHILD -> stringResource(R.string.voice_age_child)
-    BookCharacterProfile.VOICE_AGE_TEEN -> stringResource(R.string.voice_age_teen)
-    BookCharacterProfile.VOICE_AGE_YOUNG_ADULT -> stringResource(R.string.voice_age_young_adult)
-    BookCharacterProfile.VOICE_AGE_ADULT -> stringResource(R.string.voice_age_adult)
-    BookCharacterProfile.VOICE_AGE_ELDERLY -> stringResource(R.string.voice_age_elderly)
-    else -> stringResource(R.string.voice_age_unknown)
-}
-
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ProfileRoleDropdown(
     selectedRole: String,
     onRoleSelected: (String) -> Unit,
 ) {
-    var showDropdown by remember { mutableStateOf(false) }
     val roleDisplayNames = mapOf(
         BookCharacterProfile.ROLE_MALE_LEAD to stringResource(R.string.role_male_lead),
         BookCharacterProfile.ROLE_FEMALE_LEAD to stringResource(R.string.role_female_lead),
         BookCharacterProfile.ROLE_MALE_SUPPORTING to stringResource(R.string.role_male_supporting),
         BookCharacterProfile.ROLE_FEMALE_SUPPORTING to stringResource(R.string.role_female_supporting),
     )
+    val choices = BookCharacterProfile.ALL_ROLES
+        .map { role -> AppChoiceOption(id = role, label = roleDisplayNames[role] ?: role) }
+        .toImmutableList()
     val currentDisplay = roleDisplayNames[selectedRole] ?: "—"
 
     AppText(
@@ -389,9 +391,16 @@ private fun ProfileRoleDropdown(
         style = LegadoTheme.typography.labelMedium,
         color = LegadoTheme.colorScheme.onSurfaceVariant,
     )
-    Box {
+    AppChoiceDropdown(
+        options = choices,
+        selectedId = selectedRole,
+        onSelect = { id -> onRoleSelected(if (id == selectedRole) "" else id) },
+        title = stringResource(R.string.character_role),
+        compact = true,
+        triggerShape = resolveBaseCardShape(),
+    ) {
         GlassCard(
-            onClick = { showDropdown = true },
+            modifier = this.modifier,
             containerColor = LegadoTheme.colorScheme.surfaceContainerLow,
         ) {
             AnimatedTextLine(
@@ -399,20 +408,6 @@ private fun ProfileRoleDropdown(
                 style = LegadoTheme.typography.bodyMedium,
                 modifier = Modifier.padding(12.dp),
             )
-        }
-        RoundDropdownMenu(
-            expanded = showDropdown,
-            onDismissRequest = { showDropdown = false },
-        ) {
-            BookCharacterProfile.ALL_ROLES.forEach { role ->
-                RoundDropdownMenuItem(
-                    text = roleDisplayNames[role] ?: role,
-                    onClick = {
-                        onRoleSelected(if (selectedRole == role) "" else role)
-                        showDropdown = false
-                    },
-                )
-            }
         }
     }
 }
@@ -424,7 +419,7 @@ private fun CharacterHeader(
     avatarUri: String,
     roleDisplayName: String,
     voiceGender: String,
-    voiceAgeBand: String,
+    voicePool: String,
     tags: ImmutableList<String>,
     onPickAvatar: () -> Unit,
     onInfoClick: () -> Unit,
@@ -496,8 +491,8 @@ private fun CharacterHeader(
                 if (voiceGender != BookCharacterProfile.VOICE_GENDER_UNKNOWN) {
                     TextCard(text = voiceGenderDisplayName(voiceGender))
                 }
-                if (voiceAgeBand != BookCharacterProfile.VOICE_AGE_UNKNOWN) {
-                    TextCard(text = voiceAgeBandDisplayName(voiceAgeBand))
+                if (voicePool.isNotBlank()) {
+                    TextCard(text = voicePool)
                 }
             }
             if (aliasesText.isNotBlank()) {

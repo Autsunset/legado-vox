@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -54,9 +53,12 @@ import io.legado.app.ui.widget.components.card.NormalCard
 import io.legado.app.ui.widget.components.card.TextCard
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.icon.AppIcons
+import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
 import io.legado.app.ui.widget.components.list.ListUiState
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
+import io.legado.app.ui.widget.components.menu.AppChoiceDropdown
+import io.legado.app.ui.widget.components.menu.AppChoiceOption
+import io.legado.app.ui.widget.components.menu.AppMenuAnchor
+import io.legado.app.ui.widget.components.privacy.rememberPrivateLockedBookUrls
 import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressIndicator
 import io.legado.app.ui.widget.components.progressIndicator.AppLinearProgressIndicator
 import io.legado.app.ui.widget.components.text.AppText
@@ -64,6 +66,7 @@ import io.legado.app.ui.widget.components.topbar.DynamicTopAppBar
 import io.legado.app.ui.widget.components.topbar.GlassTopAppBarDefaults
 import io.legado.app.ui.widget.components.topbar.TopBarActionButton
 import io.legado.app.utils.toastOnUi
+import kotlinx.collections.immutable.toImmutableList
 import org.koin.androidx.compose.koinViewModel
 
 private data class BookCacheManageListState(
@@ -111,13 +114,13 @@ private fun BookCacheManageScreen(
     var isSearchMode by remember { mutableStateOf(false) }
     var searchKey by remember { mutableStateOf("") }
     var selectedGroupId by remember { mutableStateOf(BookGroup.IdAll) }
-    var showGroupMenu by remember { mutableStateOf(false) }
+
     val allBooks = state.shelfBooks + state.notShelfBooks
     val filteredBooks = remember(allBooks, searchKey, isSearchMode, selectedGroupId) {
         allBooks.filter { book ->
             val matchesGroup = when (selectedGroupId) {
                 BookGroup.IdAll -> true
-                BookGroup.IdNetNone -> !book.isNotShelf && book.group == 0L
+                BookGroup.IdNetNone -> !book.isNotShelf && !book.isVideo && book.group == 0L
                 else -> !book.isNotShelf && (book.group and selectedGroupId) > 0L
             }
             val matchesSearch = !isSearchMode || searchKey.isBlank() ||
@@ -149,6 +152,12 @@ private fun BookCacheManageScreen(
             BookGroup.IdNetNone to noGroupText,
         ) + state.groups.map { it.groupId to it.groupName }
     }
+    // 分组 id 是 Long（位掩码），菜单入口用字符串稳定 ID，边界在这一层转换。
+    val groupChoices = remember(groupOptions) {
+        groupOptions
+            .map { (id, name) -> AppChoiceOption(id = id.toString(), label = name) }
+            .toImmutableList()
+    }
 
     AppScaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -166,27 +175,17 @@ private fun BookCacheManageScreen(
                 searchPlaceholder = "筛选书名/作者",
                 onClearSelection = {},
                 topBarActions = {
-                    Box {
-                        TopBarActionButton(
-                            onClick = { showGroupMenu = true },
+                    AppChoiceDropdown(
+                        options = groupChoices,
+                        selectedId = selectedGroupId.toString(),
+                        onSelect = { selectedGroupId = it.toLong() },
+                        title = stringResource(R.string.a11y_group_filter),
+                        anchor = AppMenuAnchor.Icon,
+                    ) {
+                        AppIcon(
                             imageVector = AppIcons.Filter,
-                            contentDescription = stringResource(R.string.a11y_group_filter)
+                            contentDescription = stringResource(R.string.a11y_group_filter),
                         )
-                        RoundDropdownMenu(
-                            expanded = showGroupMenu,
-                            onDismissRequest = { showGroupMenu = false }
-                        ) { dismiss ->
-                            groupOptions.forEach { (groupId, groupName) ->
-                                RoundDropdownMenuItem(
-                                    text = groupName,
-                                    isSelected = groupId == selectedGroupId,
-                                    onClick = {
-                                        selectedGroupId = groupId
-                                        dismiss()
-                                    }
-                                )
-                            }
-                        }
                     }
                     TopBarActionButton(
                         onClick = { onIntent(BookCacheManageIntent.Refresh) },
@@ -230,7 +229,11 @@ private fun BookCacheManageScreen(
                 AppCircularProgressIndicator()
             }
         } else {
-            LazyColumn(
+            // 私密且未获准的书：缓存条目保留（缓存管理要能清缓存），但不显示书名与作者
+            val lockedBookUrls = rememberPrivateLockedBookUrls(
+                (filteredShelfBooks + filteredNotShelfBooks).map { it.bookUrl }
+            )
+            FastScrollLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = adaptiveContentPadding(
                     top = paddingValues.calculateTopPadding(),
@@ -241,7 +244,7 @@ private fun BookCacheManageScreen(
                 cacheSection(
                     title = bookshelfSectionTitle,
                     emptyText = bookshelfSectionEmptyText,
-                    books = filteredShelfBooks,
+                    books = filteredShelfBooks.redactLocked(lockedBookUrls),
                     expandedBookUrls = state.expandedBookUrls,
                     chaptersByBookUrl = state.chaptersByBookUrl,
                     onToggleExpanded = { bookUrl ->
@@ -255,7 +258,7 @@ private fun BookCacheManageScreen(
                     cacheSection(
                         title = notBookshelfSectionTitle,
                         emptyText = notBookshelfSectionEmptyText,
-                        books = filteredNotShelfBooks,
+                        books = filteredNotShelfBooks.redactLocked(lockedBookUrls),
                         expandedBookUrls = state.expandedBookUrls,
                         chaptersByBookUrl = state.chaptersByBookUrl,
                         onToggleExpanded = { bookUrl ->
@@ -295,6 +298,19 @@ private fun BookCacheManageScreen(
         },
         onDismiss = { pendingDeleteChapter = null }
     )
+}
+
+/**
+ * 私密且未获准的书：**书名与作者置空**。
+ *
+ * 不留占位条，也不显示"已隐藏"字样；条目本身保留，否则用户没法清掉这本书的缓存。
+ */
+private fun List<BookCacheBookItem>.redactLocked(
+    lockedBookUrls: Set<String>,
+): List<BookCacheBookItem> = if (lockedBookUrls.isEmpty()) {
+    this
+} else {
+    map { if (it.bookUrl in lockedBookUrls) it.copy(name = "", author = "") else it }
 }
 
 private fun LazyListScope.cacheSection(

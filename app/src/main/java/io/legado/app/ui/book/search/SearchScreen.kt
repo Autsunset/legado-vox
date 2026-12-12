@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,15 +60,17 @@ import io.legado.app.R
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.domain.model.BookShelfState
+import io.legado.app.domain.model.ContentQualityStage
 import io.legado.app.domain.model.MatchMode
 import io.legado.app.ui.main.bookCoverSharedElementKey
 import io.legado.app.ui.main.bookshelf.BookShelfItem
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.LegadoTheme
-import io.legado.app.ui.theme.ThemeResolver
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.theme.adaptiveContentPaddingOnlyVertical
 import io.legado.app.ui.theme.adaptiveHorizontalPadding
 import io.legado.app.ui.widget.components.AppFloatingActionButton
+import io.legado.app.ui.widget.components.coui.rememberAppVerticalOverscrollEffect
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.LoadMoreFooter
 import io.legado.app.ui.widget.components.SearchBar
@@ -76,11 +80,15 @@ import io.legado.app.ui.widget.components.book.SearchBookPreviewSheet
 import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.card.NormalCard
 import io.legado.app.ui.widget.components.card.SelectionItemCard
+import io.legado.app.ui.widget.components.conflict.BookshelfConflictSheet
 import io.legado.app.ui.widget.components.icon.AppIcon
 import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.list.TopFloatingStickyItem
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetAction
+import io.legado.app.ui.widget.components.privacy.rememberPrivateLockedBookUrls
 import io.legado.app.ui.widget.components.progressIndicator.AppCircularProgressIndicator
+import io.legado.app.ui.widget.components.settingItem.CompactClickableSettingItem
 import io.legado.app.ui.widget.components.settingItem.CompactDropdownSettingItem
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.ui.widget.components.topbar.GlassMediumFlexibleTopAppBar
@@ -149,6 +157,7 @@ fun SearchScreen(
     var previewSharedCoverKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val groupedListState = rememberLazyListState()
+    val suggestionsListState = rememberLazyListState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -157,10 +166,13 @@ fun SearchScreen(
     var keepResultsPinnedToTop by rememberSaveable { mutableStateOf(true) }
     val showSuggestionPanel = state.showSuggestions
     val latestQuery by rememberUpdatedState(state.query)
-    val scrollBehavior = if (ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine)) {
-        GlassTopAppBarDefaults.defaultScrollBehavior()
-    } else {
-        M3GlassScrollBehavior(TopAppBarDefaults.enterAlwaysScrollBehavior())
+    val scrollBehavior = when (LegadoTheme.composeEngine) {
+        ComposeEngine.Oxygen, ComposeEngine.Miuix, ComposeEngine.Coui -> {
+            GlassTopAppBarDefaults.defaultScrollBehavior()
+        }
+        ComposeEngine.Material, ComposeEngine.Mochi -> {
+            M3GlassScrollBehavior(TopAppBarDefaults.enterAlwaysScrollBehavior())
+        }
     }
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -310,6 +322,12 @@ fun SearchScreen(
             Column {
                 GlassMediumFlexibleTopAppBar(
                     title = stringResource(R.string.search),
+                    isContentScrolled = when {
+                        showSuggestionPanel -> suggestionsListState.canScrollBackward
+                        state.results.isEmpty() -> false
+                        isSourceGroupedMode -> groupedListState.canScrollBackward
+                        else -> listState.canScrollBackward
+                    },
                     navigationIcon = {
                         TopBarNavigationButton(
                             onClick = onBack,
@@ -367,18 +385,9 @@ fun SearchScreen(
                         onQueryChange = { queryInput = it },
                         onSearch = submitSearch,
                         placeholder = searchLabel,
-                        trailingIcon = {
-                            if (queryInput.isNotEmpty()) {
-                                SmallPlainButton(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                    onClick = {
-                                        queryInput = ""
-                                        onIntent(SearchIntent.UpdateQuery(""))
-                                    },
-                                    icon = AppIcons.Close,
-                                    contentDescription = stringResource(R.string.clear)
-                                )
-                            }
+                        onClear = {
+                            queryInput = ""
+                            onIntent(SearchIntent.UpdateQuery(""))
                         },
                     )
                 }
@@ -414,6 +423,7 @@ fun SearchScreen(
                 if (isSuggestionVisible) {
                     SearchSuggestionPanel(
                         state = state,
+                        listState = suggestionsListState,
                         onUseHistory = { keyword ->
                             queryInput = keyword
                             onIntent(SearchIntent.UseHistoryKeyword(keyword))
@@ -469,6 +479,7 @@ fun SearchScreen(
                             ) { isSourceGrouped ->
                                 if (isSourceGrouped) {
                                     LazyColumn(
+                                        overscrollEffect = rememberAppVerticalOverscrollEffect(),
                                         state = groupedListState,
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = adaptiveContentPaddingOnlyVertical(
@@ -505,6 +516,9 @@ fun SearchScreen(
                                                     sharedTransitionScope = sharedTransitionScope,
                                                     animatedVisibilityScope = animatedVisibilityScope,
                                                     sourceSectionIndex = groupIndex,
+                                                    qualityMaskForBook = { book ->
+                                                        state.contentQuality.results[qualityKey(book)]?.excluded == true
+                                                    },
                                                 )
                                             }
                                         }
@@ -521,6 +535,7 @@ fun SearchScreen(
                                     }
                                 } else {
                                     LazyColumn(
+                                        overscrollEffect = rememberAppVerticalOverscrollEffect(),
                                         modifier = Modifier.fillMaxSize(),
                                         state = listState,
                                         contentPadding = adaptiveContentPaddingOnlyVertical(
@@ -537,16 +552,22 @@ fun SearchScreen(
                                                 item.book.bookUrl,
                                                 "search:${item.book.origin}"
                                             )
+                                            val qualityMasked =
+                                                state.contentQuality.results[qualityKey(item.book)]?.excluded == true
                                             SearchBookListItem(
                                                 book = item.book,
                                                 shelfState = item.shelfState,
-                                                onClick = {
-                                                    onIntent(
-                                                        SearchIntent.OpenSearchBook(
-                                                            item.book,
-                                                            sharedCoverKey
+                                                onClick = if (qualityMasked) {
+                                                    null
+                                                } else {
+                                                    {
+                                                        onIntent(
+                                                            SearchIntent.OpenSearchBook(
+                                                                item.book,
+                                                                sharedCoverKey
+                                                            )
                                                         )
-                                                    )
+                                                    }
                                                 },
                                                 onLongClick = { book, coverKey ->
                                                     previewBook = book
@@ -556,6 +577,8 @@ fun SearchScreen(
                                                 animatedVisibilityScope = animatedVisibilityScope,
                                                 sharedCoverKey = sharedCoverKey,
                                                 sourceCount = item.book.origins.size,
+                                                qualityMasked = qualityMasked,
+                                                adaptCoverAspectRatio = true,
                                             )
                                         }
 
@@ -691,6 +714,13 @@ fun SearchScreen(
                 }
             )
 
+            CompactClickableSettingItem(
+                title = stringResource(R.string.content_quality_detection),
+                description = stringResource(R.string.content_quality_detection_summary),
+                imageVector = Icons.Default.Book,
+                onClick = { onIntent(SearchIntent.OpenContentQuality) },
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -726,6 +756,7 @@ fun SearchScreen(
                     0 to stringResource(R.string.noval),
                     2 to stringResource(R.string.manga),
                     1 to stringResource(R.string.audio),
+                    4 to stringResource(R.string.video),
                 ).forEach { (type, label) ->
                     SelectionItemCard(
                         title = label,
@@ -742,6 +773,12 @@ fun SearchScreen(
             Spacer(modifier = Modifier.height(20.dp))
         }
     }
+
+    ContentQualitySheet(
+        state = state.contentQuality,
+        resultCount = state.results.size,
+        onIntent = onIntent,
+    )
 
     val resultsByBookUrl = remember(state.results) {
         state.results.associateBy { it.book.bookUrl }
@@ -760,6 +797,19 @@ fun SearchScreen(
         },
         onAddToShelf = { book ->
             onIntent(SearchIntent.AddToShelf(book))
+        },
+    )
+
+    BookshelfConflictSheet(
+        conflict = state.bookshelfConflict,
+        isResolving = state.isResolvingBookshelfConflict,
+        onDismissRequest = { onIntent(SearchIntent.DismissBookshelfConflict) },
+        onOpenExistingBook = { onIntent(SearchIntent.OpenBookshelfConflictBook(it)) },
+        onCoexist = { existingBookUrl, options ->
+            onIntent(SearchIntent.CoexistWithBookshelfConflict(existingBookUrl, options))
+        },
+        onMigrate = { existingBookUrl, options ->
+            onIntent(SearchIntent.MigrateBookshelfConflict(existingBookUrl, options))
         },
     )
 
@@ -787,6 +837,123 @@ fun SearchScreen(
     )
 }
 
+private fun qualityKey(book: SearchBook): String = "${book.origin}:${book.bookUrl}"
+
+@Composable
+private fun ContentQualitySheet(
+    state: ContentQualityUiState,
+    resultCount: Int,
+    onIntent: (SearchIntent) -> Unit,
+) {
+    AppModalBottomSheet(
+        show = state.showSheet,
+        onDismissRequest = { onIntent(SearchIntent.CloseContentQuality) },
+        title = stringResource(R.string.content_quality_detection),
+        endSheetAction = SheetAction(
+            onClick = { onIntent(SearchIntent.StartContentQuality) },
+            enabled = !state.isRunning && resultCount > 0,
+            icon = AppIcons.Check,
+            text = stringResource(R.string.content_quality_start),
+            contentDescription = stringResource(R.string.content_quality_start),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TextField(
+                value = state.chapterSpec,
+                onValueChange = { onIntent(SearchIntent.UpdateContentQualityChapterSpec(it)) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.content_quality_chapters)) },
+                supportingText = { Text(stringResource(R.string.content_quality_chapters_summary)) },
+                singleLine = true,
+            )
+            TextField(
+                value = state.keywords,
+                onValueChange = { onIntent(SearchIntent.UpdateContentQualityKeywords(it)) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.content_quality_keywords)) },
+                supportingText = { Text(stringResource(R.string.content_quality_keywords_summary)) },
+                singleLine = true,
+            )
+            TextField(
+                value = state.skipHeadChars,
+                onValueChange = { onIntent(SearchIntent.UpdateContentQualitySkipHeadChars(it)) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.content_quality_skip_chars)) },
+                supportingText = { Text(stringResource(R.string.content_quality_skip_chars_summary)) },
+                singleLine = true,
+            )
+
+            AppText(
+                text = stringResource(R.string.content_quality_pipeline),
+                style = LegadoTheme.typography.labelMediumEmphasized,
+                color = LegadoTheme.colorScheme.onSurfaceVariant,
+            )
+            ContentQualityPipeline(stage = state.stage)
+
+            if (state.isRunning) {
+                val progress = if (state.totalBooks == 0) null else {
+                    state.processedBooks.toFloat() / state.totalBooks
+                }
+                AppCircularProgressIndicator(progress = progress)
+                AppText(
+                    text = stringResource(
+                        R.string.content_quality_progress,
+                        state.processedBooks,
+                        state.totalBooks,
+                        state.currentBookName,
+                    ),
+                    style = LegadoTheme.typography.bodySmall,
+                )
+            } else if (state.results.isNotEmpty()) {
+                val excludedCount = state.results.values.count { it.excluded }
+                AppText(
+                    text = stringResource(
+                        R.string.content_quality_result,
+                        state.results.size,
+                        excludedCount,
+                    ),
+                    style = LegadoTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContentQualityPipeline(stage: ContentQualityStage?) {
+    val stages = listOf(
+        ContentQualityStage.ChapterCount to R.string.content_quality_stage_chapter_count,
+        ContentQualityStage.ContentCleaning to R.string.content_quality_stage_cleaning,
+        ContentQualityStage.KeywordMatching to R.string.content_quality_stage_matching,
+        ContentQualityStage.Excluding to R.string.content_quality_stage_excluding,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        stages.forEachIndexed { index, (itemStage, labelRes) ->
+            val color = when {
+                stage == ContentQualityStage.Completed || stage == itemStage -> LegadoTheme.colorScheme.primary
+                stage != null && stage.ordinal > itemStage.ordinal -> LegadoTheme.colorScheme.secondary
+                else -> LegadoTheme.colorScheme.onSurfaceVariant
+            }
+            AppText(
+                text = stringResource(labelRes),
+                color = color,
+                style = LegadoTheme.typography.labelSmall,
+                maxLines = 1,
+            )
+            if (index < stages.lastIndex) {
+                AppText(text = "→", color = LegadoTheme.colorScheme.outline)
+            }
+        }
+    }
+}
+
 private data class SearchFloatingSummary(
     val resultText: String?,
     val sourceText: String?,
@@ -795,21 +962,28 @@ private data class SearchFloatingSummary(
 @Composable
 private fun SearchSuggestionPanel(
     state: SearchUiState,
+    listState: LazyListState,
     onUseHistory: (String) -> Unit,
     onDeleteHistory: (SearchKeyword) -> Unit,
     onOpenBook: (BookShelfItem) -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 私密且未获准的书不进搜索提示：这一块没有封面可供模糊，"空文本"会留下一个没有意义的
+    // 空行，所以直接不出现——顺带也就不会泄露书名/作者
+    val lockedUrls = rememberPrivateLockedBookUrls(state.bookshelfHints.map { it.bookUrl })
+    val visibleHints = state.bookshelfHints.filterNot { it.bookUrl in lockedUrls }
     LazyColumn(
+        overscrollEffect = rememberAppVerticalOverscrollEffect(),
         modifier = modifier,
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = adaptiveContentPadding(
             top = 8.dp,
             bottom = 8.dp
         )
     ) {
-        if (state.bookshelfHints.isNotEmpty()) {
+        if (visibleHints.isNotEmpty()) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppIcon(Icons.Default.Book, contentDescription = null)
@@ -821,7 +995,7 @@ private fun SearchSuggestionPanel(
                 }
             }
 
-            items(state.bookshelfHints, key = { it.bookUrl }) { book ->
+            items(visibleHints, key = { it.bookUrl }) { book ->
                 SelectionItemCard(
                     modifier = Modifier.animateItem(),
                     title = book.name,
@@ -1007,6 +1181,7 @@ private fun ExpandedSourceSheet(
         }
 
         LazyColumn(
+            overscrollEffect = rememberAppVerticalOverscrollEffect(),
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = adaptiveContentPaddingOnlyVertical(
@@ -1024,6 +1199,7 @@ private fun ExpandedSourceSheet(
                     shelfState = BookShelfState.NOT_IN_SHELF,
                     onClick = { onBookClick(book, null) },
                     onLongClick = onBookLongClick,
+                    adaptCoverAspectRatio = true,
                 )
             }
 

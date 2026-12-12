@@ -11,6 +11,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +28,13 @@ import splitties.init.injectAsAppCtx
 private const val TEST_CHANNEL_ID = "test_channel"
 private const val TEST_NOTIFICATION_ID = 1
 
+/**
+ * 回归保护：前台服务已在运行时刷新通知不得再次调用 startForeground。
+ *
+ * Android 15 起同一 UID 的 dataSync / mediaProcessing 共享「任意 24 小时累计 6 小时」运行配额，
+ * 配额耗尽后 startForeground 会抛 ForegroundServiceStartNotAllowedException；WebService 的通知
+ * 刷新发生在 ConnectivityManager 的回调线程上，未捕获会直接终止进程。
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class BaseServiceForegroundNotificationTest {
@@ -68,13 +76,23 @@ class BaseServiceForegroundNotificationTest {
 
         service.publish(createNotification("192.168.1.10:1122"))
 
+        // 核心断言：已在前台时刷新通知不会再次调用 startForeground
         assertSame(initial, shadowOf(service).lastForegroundNotification)
+        // 但通知内容确实被刷新了
         val posted = shadowOf(notificationManager).getNotification(TEST_NOTIFICATION_ID)
         assertEquals(
             "192.168.1.10:1122",
             posted.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         )
         assertFalse(shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun rejectedForegroundStartStopsServiceWithoutThrowing() {
+        val service = Robolectric.buildService(RejectingService::class.java).create().get()
+
+        assertTrue(service.foregroundRejected)
+        assertTrue(shadowOf(service).isStoppedBySelf)
     }
 
     private fun createNotification(text: CharSequence): Notification =
@@ -96,6 +114,18 @@ class BaseServiceForegroundNotificationTest {
 
         companion object {
             lateinit var initialNotification: Notification
+        }
+    }
+
+    class RejectingService : BaseService() {
+
+        val foregroundRejected: Boolean get() = foregroundStartRejected
+
+        override fun startForegroundNotification() {
+            // 模拟系统拒绝进入前台：dataSync 24 小时运行配额已耗尽
+            throw IllegalStateException(
+                "Time limit already exhausted for foreground service type dataSync"
+            )
         }
     }
 }

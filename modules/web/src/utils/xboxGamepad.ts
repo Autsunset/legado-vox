@@ -1,363 +1,341 @@
+// xboxGamepad.ts
+
 // =====================================================
-// 类型定义
+// 类型
 // =====================================================
 
-interface GamepadConfig {
-  DEBUG: boolean
-  AXIS_THRESHOLD: number
-  AXIS_COOLDOWN: number
-
-  DPAD_INDEX: {
-    UP: number
-    DOWN: number
-    LEFT: number
-    RIGHT: number
-  }
-
-  BUTTON_INDEX: {
-    A: number
-    B: number
-  }
-}
-
-interface DPadState {
-  up: boolean
-  down: boolean
-  left: boolean
-  right: boolean
-
-  a: boolean
-  b: boolean
-}
-
-interface GamepadState {
-  lastAxisTime: number
-  lastAxisDirection: number
-  dpadPressed: DPadState
-}
+type Direction = 1 | -1
 
 export interface XboxGamepadOptions {
   /** B 键切换目录：由调用方经 Vue 状态控制，避免直接操作 DOM */
   onToggleCatalog?: () => void
+  /** 手柄滚动前通知阅读页交出滚动控制 */
+  onScrollInput?: () => void
 }
 
-function createGamepadState(): GamepadState {
-  return {
-    lastAxisTime: 0,
-    lastAxisDirection: 0,
-    dpadPressed: {
-      up: false,
-      down: false,
-      left: false,
-      right: false,
-      a: false,
-      b: false,
-    },
-  }
+interface Binding {
+  readonly index: number // 标准映射下的按键下标
+  readonly label: string // 调试日志用的动作名
+  readonly action: () => void
+  readonly analog?: boolean // 模拟扳机：用 value 阈值判定
 }
 
 // =====================================================
-// 配置区域
+// 配置
 // =====================================================
+
+interface GamepadConfig {
+  readonly DEBUG: boolean // 日志总开关
+  readonly AXIS_DEADZONE: number // 摇杆死区，防止漂移
+  readonly AXIS_SCROLL_SPEED: number // 摇杆满偏滚动速度 (px/s)，按手感调整
+  readonly TRIGGER_THRESHOLD: number // 扳机按下超过该比例视为触发
+  readonly CHAPTER_COOLDOWN: number // 章节切换冷却 (ms)，仍误触多章就调大
+  readonly CHAPTER_BUTTON_SELECTOR: string // 章节按钮，约定 [0]=上一章 [1]=下一章
+  readonly PAGE_MARGIN: number // 翻页时少滚的距离 (px)，保留上下文和顶栏余量
+  readonly DEFAULT_FRAME_MS: number // 首帧的默认帧间隔
+  readonly MAX_FRAME_MS: number // 帧间隔上限，避免切回标签页后一次滚很远
+}
 
 const CONFIG: GamepadConfig = {
-  DEBUG: false, // 日志总开关
-  AXIS_THRESHOLD: 0.7, // 摇杆触发阈值
-  AXIS_COOLDOWN: 300, // 摇杆触发冷却时间 (ms)
+  DEBUG: false,
+  AXIS_DEADZONE: 0.15,
+  AXIS_SCROLL_SPEED: 1800,
+  TRIGGER_THRESHOLD: 0.5,
+  CHAPTER_COOLDOWN: 500,
+  CHAPTER_BUTTON_SELECTOR: '.read-bar .tool-icon',
+  PAGE_MARGIN: 110,
+  DEFAULT_FRAME_MS: 16,
+  MAX_FRAME_MS: 50,
+}
 
-  DPAD_INDEX: {
-    // Xbox 标准映射
-    UP: 12,
-    DOWN: 13,
-    LEFT: 14,
-    RIGHT: 15,
-  },
+/** Xbox 标准映射 (gamepad.mapping === 'standard') 下的按键下标 */
+const BTN = {
+  A: 0,
+  B: 1,
+  LB: 4,
+  RB: 5,
+  LT: 6,
+  RT: 7,
+  UP: 12,
+  DOWN: 13,
+  LEFT: 14,
+  RIGHT: 15,
+} as const
 
-  // Xbox 按键
-  BUTTON_INDEX: {
-    A: 0,
+const AXIS_LEFT_Y = 1
 
-    B: 1,
-  },
+// =====================================================
+// 工具
+// =====================================================
+
+function log(...args: unknown[]): void {
+  if (CONFIG.DEBUG) console.log(...args)
+}
+
+/** 冷却闸门：冷却期内返回 false，放行时自动重新计时 */
+function createCooldown(ms: number): () => boolean {
+  let last = -Infinity
+
+  return () => {
+    const now = performance.now()
+
+    if (now - last < ms) return false
+
+    last = now
+
+    return true
+  }
 }
 
 // =====================================================
-// 日志工具函数
+// 页面动作（纯页面行为，与手柄无关，可被任何输入源复用）
 // =====================================================
 
-function log(...args: any[]): void {
-  if (!CONFIG.DEBUG) return
+function scrollPage(direction: Direction): void {
+  const distance = window.innerHeight - CONFIG.PAGE_MARGIN
 
-  console.log(...args)
+  notifyScrollInput()
+  window.scrollBy({ top: direction * distance, behavior: 'smooth' })
 }
 
-// =====================================================
-// 状态记录
-// =====================================================
-
-let running = false
-
-let onToggleCatalog: (() => void) | null = null
-
-// 每个手柄独立一份按键/摇杆边沿状态，避免多手柄互相串触发
-const gamepadStates = new Map<number, GamepadState>()
-
-// =====================================================
-// 通用工具函数
-// =====================================================
-
-/**
- * 平滑翻页
- */
-function scrollPage(direction: number): void {
-  const offset = window.innerHeight - 110
-
-  const distance = direction === 1 ? offset : -offset
-
-  window.scrollBy({
-    top: distance,
-
-    behavior: 'smooth',
-  })
-}
-
-/**
- * 顶部
- */
 function goTop(): void {
-  log('🎮 前往顶部')
-
-  window.scrollTo({
-    top: 0,
-
-    behavior: 'smooth',
-  })
+  notifyScrollInput()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
-/**
- * 底部
- */
 function goBottom(): void {
-  log('🎮 前往底部')
-
-  window.scrollTo({
-    top: document.body.scrollHeight,
-
-    behavior: 'smooth',
-  })
+  notifyScrollInput()
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })
 }
 
-/**
- * 章节切换
- */
-function switchChapter(direction: number): void {
-  const buttons = document.querySelectorAll<HTMLElement>('.read-bar .tool-icon')
+// 全局共享冷却：无论十字键触点抖动多少次，冷却期内只切一次章
+const canSwitchChapter = createCooldown(CONFIG.CHAPTER_COOLDOWN)
 
-  if (buttons.length < 2) return
+function switchChapter(direction: Direction): void {
+  const buttons = document.querySelectorAll<HTMLElement>(CONFIG.CHAPTER_BUTTON_SELECTOR)
+  const target = buttons[direction === 1 ? 1 : 0]
 
-  if (direction === 1) {
-    log('🎮 下一章')
+  if (!target) return
 
-    buttons[1].click()
-  } else {
-    log('🎮 上一章')
+  // 确认按钮存在后才消耗冷却，避免空触发占用冷却时间
+  if (!canSwitchChapter()) {
+    log('🎮 章节切换冷却中，忽略本次触发')
 
-    buttons[0].click()
+    return
   }
+
+  target.click()
 }
 
-/**
- * 全屏切换
- */
 function toggleFullscreen(): void {
-  if (!document.fullscreenElement) {
-    const promise = document.documentElement.requestFullscreen?.()
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.()?.catch(() => {})
 
-    // 手柄轮询触发通常没有用户激活，可能被浏览器拒绝，需要捕获
-    promise?.catch(() => log('🎮 进入浏览器全屏被拒绝'))
-
-    log('🎮 进入浏览器全屏')
-  } else {
-    document.exitFullscreen?.()
-
-    log('🎮 退出浏览器全屏')
+    return
   }
+
+  // 手柄轮询触发通常没有用户激活，可能被浏览器拒绝；
+  // 部分老浏览器的 requestFullscreen 不返回 Promise，所以对返回值也做可选链
+  document.documentElement.requestFullscreen?.()?.catch(() => log('🎮 进入全屏被拒绝'))
 }
 
-/**
- * 目录显示隐藏
- */
+// =====================================================
+// 外部回调注册表（init 时登记，dispose 时注销）
+// =====================================================
+
+const registrations: XboxGamepadOptions[] = []
+
+function notifyScrollInput(): void {
+  registrations[registrations.length - 1]?.onScrollInput?.()
+}
+
 function toggleCatalog(): void {
-  if (onToggleCatalog) {
-    onToggleCatalog()
+  // 后注册者优先
+  const handler = registrations[registrations.length - 1]?.onToggleCatalog
 
-    log('🎮 切换目录')
-
-    return
-  }
-
-  log('❌ 未注册目录切换回调')
-}
-
-/**
- * 边沿检测
- */
-function isPressedOnce(current: boolean, previous: boolean): boolean {
-  return current && !previous
-}
-
-// =====================================================
-// 摇杆处理
-// =====================================================
-
-function handleAxis(gp: Gamepad, now: number, gs: GamepadState): void {
-  const axisY = gp.axes[1] || 0
-
-  if (Math.abs(axisY) <= CONFIG.AXIS_THRESHOLD) {
-    gs.lastAxisDirection = 0
+  if (!handler) {
+    log('❌ 未注册目录切换回调')
 
     return
   }
 
-  const direction = axisY > 0 ? 1 : -1
+  handler()
+}
 
-  const cooldownPassed = now - gs.lastAxisTime > CONFIG.AXIS_COOLDOWN
+// =====================================================
+// 按键绑定：新增或修改键位只需改这里
+// =====================================================
 
-  const directionChanged = direction !== gs.lastAxisDirection
+const BINDINGS: readonly Binding[] = [
+  { index: BTN.UP, label: '前往顶部', action: goTop },
+  { index: BTN.DOWN, label: '前往底部', action: goBottom },
+  { index: BTN.LEFT, label: '上一章', action: () => switchChapter(-1) },
+  { index: BTN.RIGHT, label: '下一章', action: () => switchChapter(1) },
 
-  if (cooldownPassed || directionChanged) {
-    gs.lastAxisTime = now
+  { index: BTN.A, label: '切换全屏', action: toggleFullscreen },
+  { index: BTN.B, label: '切换目录', action: toggleCatalog },
 
-    gs.lastAxisDirection = direction
+  { index: BTN.LB, label: '向上翻页', action: () => scrollPage(-1) },
+  { index: BTN.RB, label: '向下翻页', action: () => scrollPage(1) },
+  { index: BTN.LT, label: '向上翻页', action: () => scrollPage(-1), analog: true },
+  { index: BTN.RT, label: '向下翻页', action: () => scrollPage(1), analog: true },
+]
 
-    scrollPage(direction)
+// =====================================================
+// 轮询
+// =====================================================
+
+// 每个手柄独立记录"当前按下的键"，避免多手柄互相串触发
+const pressedByPad = new Map<number, Set<number>>()
+
+let rafId = 0
+let lastFrameTime = 0
+
+function getPressedSet(padIndex: number): Set<number> {
+  let pressed = pressedByPad.get(padIndex)
+
+  if (!pressed) {
+    pressed = new Set()
+    pressedByPad.set(padIndex, pressed)
+  }
+
+  return pressed
+}
+
+function isDown(gp: Gamepad, { index, analog }: Binding): boolean {
+  const btn = gp.buttons[index]
+
+  if (!btn) return false
+
+  return analog ? btn.value > CONFIG.TRIGGER_THRESHOLD || btn.pressed : btn.pressed
+}
+
+/** 执行绑定动作；单个动作出错只记录，不影响同帧其他按键 */
+function trigger({ label, action }: Binding): void {
+  log(`🎮 ${label}`)
+
+  try {
+    action()
+  } catch (err) {
+    console.error(`[xboxGamepad] 「${label}」执行失败`, err)
+  }
+}
+
+/** 按键：仅在"刚按下"的那一帧触发一次（边沿检测） */
+function pollButtons(gp: Gamepad): void {
+  const pressed = getPressedSet(gp.index)
+
+  for (const binding of BINDINGS) {
+    const down = isDown(gp, binding)
+
+    if (down === pressed.has(binding.index)) continue // 状态没变化
+
+    if (!down) {
+      pressed.delete(binding.index)
+
+      continue
+    }
+
+    pressed.add(binding.index)
+
+    trigger(binding)
+  }
+}
+
+/** 摇杆倾斜量 → 本帧滚动距离：去掉死区后重映射到 0~1，起步更平滑 */
+function axisToDistance(axis: number, dtMs: number): number {
+  const abs = Math.abs(axis)
+
+  if (abs < CONFIG.AXIS_DEADZONE) return 0
+
+  const strength = (abs - CONFIG.AXIS_DEADZONE) / (1 - CONFIG.AXIS_DEADZONE)
+
+  return Math.sign(axis) * strength * CONFIG.AXIS_SCROLL_SPEED * (dtMs / 1000)
+}
+
+/** 左摇杆上下：连续滚动（不能用 smooth，否则每帧都会打断上一次动画） */
+function pollAxis(gp: Gamepad, dtMs: number): void {
+  const distance = axisToDistance(gp.axes[AXIS_LEFT_Y] ?? 0, dtMs)
+
+  if (distance === 0) return
+  notifyScrollInput()
+  window.scrollBy({ top: distance, behavior: 'instant' })
+}
+
+function tick(now: number): void {
+  // 先预约下一帧：即使本帧出现意外，轮询链也不会断
+  rafId = requestAnimationFrame(tick)
+
+  // 帧间隔每帧只算一次，所有手柄共用
+  const dtMs = lastFrameTime
+    ? Math.min(now - lastFrameTime, CONFIG.MAX_FRAME_MS)
+    : CONFIG.DEFAULT_FRAME_MS
+
+  lastFrameTime = now
+
+  for (const gp of navigator.getGamepads?.() ?? []) {
+    if (!gp) continue
+
+    pollAxis(gp, dtMs)
+
+    pollButtons(gp)
   }
 }
 
 // =====================================================
-// DPad + 按键处理
+// 生命周期
 // =====================================================
 
-function handleDPad(gp: Gamepad, gs: GamepadState): void {
-  const indexes = CONFIG.DPAD_INDEX
-
-  const buttons = CONFIG.BUTTON_INDEX
-
-  const current: DPadState = {
-    up: gp.buttons[indexes.UP]?.pressed || false,
-
-    down: gp.buttons[indexes.DOWN]?.pressed || false,
-
-    left: gp.buttons[indexes.LEFT]?.pressed || false,
-
-    right: gp.buttons[indexes.RIGHT]?.pressed || false,
-
-    a: gp.buttons[buttons.A]?.pressed || false,
-
-    b: gp.buttons[buttons.B]?.pressed || false,
-  }
-
-  // 十字 ↑ 顶部
-
-  if (isPressedOnce(current.up, gs.dpadPressed.up)) {
-    goTop()
-  }
-
-  // 十字 ↓ 底部
-
-  if (isPressedOnce(current.down, gs.dpadPressed.down)) {
-    goBottom()
-  }
-
-  // 左右章节
-
-  if (isPressedOnce(current.left, gs.dpadPressed.left)) {
-    switchChapter(-1)
-  }
-
-  if (isPressedOnce(current.right, gs.dpadPressed.right)) {
-    switchChapter(1)
-  }
-
-  // A 全屏
-
-  if (isPressedOnce(current.a, gs.dpadPressed.a)) {
-    toggleFullscreen()
-  }
-
-  // B 目录
-
-  if (isPressedOnce(current.b, gs.dpadPressed.b)) {
-    toggleCatalog()
-  }
-
-  gs.dpadPressed = current
-}
-
-// =====================================================
-// 主手柄处理入口
-// =====================================================
-
-function handleGamepad(gp: Gamepad): void {
-  let gs = gamepadStates.get(gp.index)
-
-  if (!gs) {
-    gs = createGamepadState()
-
-    gamepadStates.set(gp.index, gs)
-  }
-
-  const now = performance.now()
-
-  handleAxis(gp, now, gs)
-
-  handleDPad(gp, gs)
-}
-
-// =====================================================
-// 主循环
-// =====================================================
-
-function gamepadLoop(): void {
-  const gamepads = navigator.getGamepads?.() || []
-
-  for (const gp of gamepads) {
-    if (gp) handleGamepad(gp)
-  }
-
-  requestAnimationFrame(gamepadLoop)
-}
-
-// =====================================================
-// 连接 / 断开事件
-// =====================================================
-
-window.addEventListener('gamepadconnected', (e: GamepadEvent) => {
+function onConnected(e: GamepadEvent): void {
   log('🎮 手柄已连接:', e.gamepad.id)
+}
 
-  if (!running) {
-    running = true
-
-    requestAnimationFrame(gamepadLoop)
-  }
-})
-
-window.addEventListener('gamepaddisconnected', (e: GamepadEvent) => {
+function onDisconnected(e: GamepadEvent): void {
   log('🎮 手柄断开:', e.gamepad.id)
 
-  gamepadStates.delete(e.gamepad.index)
-})
+  pressedByPad.delete(e.gamepad.index)
+}
 
-// =====================================================
-// 外部调用
-// =====================================================
+function startPolling(): void {
+  window.addEventListener('gamepadconnected', onConnected)
+  window.addEventListener('gamepaddisconnected', onDisconnected)
 
-export function initXboxGamepad(options?: XboxGamepadOptions): void {
-  onToggleCatalog = options?.onToggleCatalog ?? null
+  lastFrameTime = 0
+  rafId = requestAnimationFrame(tick)
+}
 
-  if (!running) {
-    running = true
+function stopPolling(): void {
+  cancelAnimationFrame(rafId)
 
-    requestAnimationFrame(gamepadLoop)
+  window.removeEventListener('gamepadconnected', onConnected)
+  window.removeEventListener('gamepaddisconnected', onDisconnected)
+
+  pressedByPad.clear()
+}
+
+/**
+ * 启动手柄监听，返回「仅注销本次调用」的停止函数。
+ * - 全局只有一个轮询循环：第一次调用时启动，所有调用方都注销后才停止
+ * - 多个调用方并存时（如路由过渡期间新旧页面同时存在），互不影响
+ * - 停止函数可重复调用，Vue 中请在 onUnmounted 里调用
+ */
+export function initXboxGamepad(options: XboxGamepadOptions = {}): () => void {
+  // 拷贝一份作为注册标识，同一个 options 对象多次传入也互不干扰
+  const registration = { ...options }
+
+  registrations.push(registration)
+
+  if (registrations.length === 1) startPolling()
+
+  let disposed = false
+
+  return () => {
+    if (disposed) return
+
+    disposed = true
+
+    registrations.splice(registrations.indexOf(registration), 1)
+
+    if (registrations.length === 0) stopPolling()
   }
 }

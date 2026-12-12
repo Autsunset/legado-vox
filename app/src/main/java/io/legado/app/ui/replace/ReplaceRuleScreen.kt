@@ -3,12 +3,12 @@ package io.legado.app.ui.replace
 import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,12 +36,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
 import io.legado.app.base.BaseRuleEvent
 import io.legado.app.data.entities.ReplaceRule
-import io.legado.app.ui.theme.ProvideAppDensity
 import io.legado.app.ui.theme.adaptiveContentPadding
 import io.legado.app.ui.theme.adaptiveHorizontalPadding
 import io.legado.app.ui.widget.components.ActionItem
@@ -49,17 +47,21 @@ import io.legado.app.ui.widget.components.AppFloatingActionButton
 import io.legado.app.ui.widget.components.DraggableSelectionHandler
 import io.legado.app.ui.widget.components.GroupManageBottomSheet
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
+import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.card.ReorderableSelectionItem
-import io.legado.app.ui.widget.components.divider.PillDivider
+import io.legado.app.ui.widget.components.menu.AppAction
+import io.legado.app.ui.widget.components.menu.AppActionGroup
+import io.legado.app.ui.widget.components.menu.AppActionMenu
+import io.legado.app.ui.widget.components.menu.AppMenuAnchor
 import io.legado.app.ui.widget.components.filePicker.FilePickerSheet
+import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.importComponents.BaseImportUiState
 import io.legado.app.ui.widget.components.importComponents.BatchImportDialog
 import io.legado.app.ui.widget.components.importComponents.SourceInputDialog
 import io.legado.app.ui.widget.components.lazylist.FastScrollLazyColumn
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.rules.RuleListScaffold
 import io.legado.app.ui.widget.components.tabRow.AppTabRow
-import io.legado.app.utils.showHelp
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
@@ -218,9 +220,11 @@ fun ReplaceRuleScreen(
         }
     )
 
-    if (importState is BaseImportUiState.Loading) {
-        Dialog(onDismissRequest = { onIntent(ReplaceRuleIntent.CancelImport) }) { ProvideAppDensity { LoadingIndicator() } }
-    }
+    AppAlertDialog(
+        show = importState is BaseImportUiState.Loading,
+        onDismissRequest = { onIntent(ReplaceRuleIntent.CancelImport) },
+        content = { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { LoadingIndicator() } },
+    )
 
     LaunchedEffect(importState) {
         (importState as? BaseImportUiState.Error)?.let {
@@ -273,7 +277,8 @@ fun ReplaceRuleScreen(
         groups = groups,
         onDismissRequest = { showGroupManageSheet = false },
         onUpdateGroup = { old, new -> onIntent(ReplaceRuleIntent.UpGroup(old, new)) },
-        onDeleteGroup = { onIntent(ReplaceRuleIntent.DeleteGroup(it)) }
+        onDeleteGroup = { onIntent(ReplaceRuleIntent.DeleteGroup(it)) },
+        onDeleteGroups = { onIntent(ReplaceRuleIntent.DeleteGroups(it)) }
     )
 
 
@@ -281,6 +286,7 @@ fun ReplaceRuleScreen(
         data = showDeleteRuleDialog,
         onDismissRequest = { showDeleteRuleDialog = null },
         title = stringResource(R.string.delete),
+        text = stringResource(R.string.sure_del),
         confirmText = stringResource(R.string.ok),
         onConfirm = { rule ->
             onIntent(ReplaceRuleIntent.DeleteRule(rule))
@@ -294,7 +300,7 @@ fun ReplaceRuleScreen(
         title = stringResource(R.string.replace_purify),
         state = state,
         onBackClick = { onBackClick() },
-        onSearchToggle = { onIntent(ReplaceRuleIntent.SetSearchMode(!state.isSearch)) },
+        onSearchToggle = { onIntent(ReplaceRuleIntent.SetSearchMode(it)) },
         onSearchQueryChange = { onIntent(ReplaceRuleIntent.UpdateSearchQuery(it)) },
         searchPlaceholder = stringResource(R.string.replace_purify_search),
         onClearSelection = { onIntent(ReplaceRuleIntent.ClearSelection) },
@@ -354,48 +360,44 @@ fun ReplaceRuleScreen(
             )
         },
         snackbarHostState = snackbarHostState,
-        dropDownMenuContent = { dismiss ->
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.import_str),
-                onClick = { showImportSheet = true; dismiss() }
-            )
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.group_management),
-                onClick = { showGroupManageSheet = true; dismiss() }
-            )
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.help),
-                onClick = { dismiss(); (context as? AppCompatActivity)?.showHelp("replaceRuleHelp") }
-            )
-            PillDivider()
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.sort_old_first),
-                onClick = { onIntent(ReplaceRuleIntent.SetSortMode("asc")); dismiss() }
-            )
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.sort_new_first),
-                onClick = { onIntent(ReplaceRuleIntent.SetSortMode("desc")); dismiss() }
-            )
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.sort_name_asc),
-                onClick = {
-                    onIntent(ReplaceRuleIntent.SetSortMode("name_asc"))
-                    dismiss()
-                    scope.launch {
-                        snackbarHostState.showSnackbar(context.getString(R.string.drag_disabled_in_sort_mode))
+        menuGroups = persistentListOf(
+            AppActionGroup(
+                id = "rule_actions",
+                actions = persistentListOf(
+                    AppAction("import", stringResource(R.string.import_str)),
+                    AppAction("group_management", stringResource(R.string.group_management)),
+                ),
+            ),
+            AppActionGroup(
+                id = "rule_sort",
+                actions = persistentListOf(
+                    AppAction("sort_old_first", stringResource(R.string.sort_old_first)),
+                    AppAction("sort_new_first", stringResource(R.string.sort_new_first)),
+                    AppAction("sort_name_asc", stringResource(R.string.sort_name_asc)),
+                    AppAction("sort_name_desc", stringResource(R.string.sort_name_desc)),
+                ),
+            ),
+        ),
+        onMenuAction = { id ->
+            val sortMode = when (id) {
+                "sort_old_first" -> "asc"
+                "sort_new_first" -> "desc"
+                "sort_name_asc" -> "name_asc"
+                "sort_name_desc" -> "name_desc"
+                else -> null
+            }
+            when {
+                id == "import" -> showImportSheet = true
+                id == "group_management" -> showGroupManageSheet = true
+                sortMode != null -> {
+                    onIntent(ReplaceRuleIntent.SetSortMode(sortMode))
+                    if (id == "sort_name_asc" || id == "sort_name_desc") {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.drag_disabled_in_sort_mode))
+                        }
                     }
                 }
-            )
-            RoundDropdownMenuItem(
-                text = stringResource(R.string.sort_name_desc),
-                onClick = {
-                    onIntent(ReplaceRuleIntent.SetSortMode("name_desc"))
-                    dismiss()
-                    scope.launch {
-                        snackbarHostState.showSnackbar(context.getString(R.string.drag_disabled_in_sort_mode))
-                    }
-                }
-            )
+            }
         }
     ) { padding ->
         Box(
@@ -450,10 +452,6 @@ fun ReplaceRuleScreen(
                             ui.name
                         ),
                         editContentDescription = stringResource(R.string.a11y_edit_named, ui.name),
-                        moreContentDescription = stringResource(
-                            R.string.a11y_more_actions_for,
-                            ui.name
-                        ),
                         onClickEdit = {
                             onNavigateToEdit(
                                 ReplaceEditRoute(
@@ -462,30 +460,22 @@ fun ReplaceRuleScreen(
                                 )
                             )
                         },
-                        modifier = Modifier,
-                        dropdownContent = { dismiss ->
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.move_to_top),
-                                onClick = {
+                        trailingAction = {
+                            ReplaceRuleItemMenu(
+                                moreContentDescription = stringResource(
+                                    R.string.a11y_more_actions_for,
+                                    ui.name
+                                ),
+                                onMoveToTop = {
                                     onIntent(ReplaceRuleIntent.ToTop(ui.toEntity()))
-                                    dismiss()
-                                }
-                            )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.move_to_bottom),
-                                onClick = {
+                                },
+                                onMoveToBottom = {
                                     onIntent(ReplaceRuleIntent.ToBottom(ui.toEntity()))
-                                    dismiss()
-                                }
+                                },
+                                onDelete = { showDeleteRuleDialog = ui.toEntity() },
                             )
-                            RoundDropdownMenuItem(
-                                text = stringResource(R.string.delete),
-                                onClick = {
-                                    showDeleteRuleDialog = ui.toEntity()
-                                    dismiss()
-                                }
-                            )
-                        }
+                        },
+                        modifier = Modifier,
                     )
                 }
             }
@@ -506,3 +496,63 @@ fun ReplaceRuleScreen(
     }
 
 }
+
+/**
+ * 替换净化列表项的「更多」菜单。
+ *
+ * 条目以数据形式交给 [AppActionMenu]（`anchor = Row`），由入口按引擎渲染原生行：
+ * COUI `CouiMenuItem`、Miuix `DropdownItem`（HyperOS 4 玻璃行）、Mochi `MochiItem`；
+ * Material 没有库原生 item，仍是项目自绘行。
+ *
+ * ⋮ 的渲染所有权留在调用点（`trailingAction` 槽），因此**不能**改回
+ * `SelectionItemCard.dropdownContent`：那个插槽只收编弹层容器，行仍是自绘的
+ * `RoundDropdownMenuItem`，拿不到原生效果。
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ReplaceRuleItemMenu(
+    moreContentDescription: String,
+    onMoveToTop: () -> Unit,
+    onMoveToBottom: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    // `remember` / `buildList` 的 lambda 不是 @Composable，文案必须先在这里求值。
+    val toTopLabel = stringResource(R.string.move_to_top)
+    val toBottomLabel = stringResource(R.string.move_to_bottom)
+    val deleteLabel = stringResource(R.string.delete)
+    val groups = remember(toTopLabel, toBottomLabel, deleteLabel) {
+        persistentListOf(
+            AppActionGroup(
+                id = "replace_rule_actions",
+                actions = persistentListOf(
+                    AppAction(id = RULE_ACTION_TO_TOP, label = toTopLabel),
+                    AppAction(id = RULE_ACTION_TO_BOTTOM, label = toBottomLabel),
+                    // 删除是危险命令：Material / COUI / Mochi 各有落色通道（Miuix 无）。
+                    AppAction(id = RULE_ACTION_DELETE, label = deleteLabel, destructive = true),
+                ),
+            ),
+        )
+    }
+    AppActionMenu(
+        groups = groups,
+        onAction = { id ->
+            when (id) {
+                RULE_ACTION_TO_TOP -> onMoveToTop()
+                RULE_ACTION_TO_BOTTOM -> onMoveToBottom()
+                RULE_ACTION_DELETE -> onDelete()
+            }
+        },
+        anchor = AppMenuAnchor.Row,
+        title = moreContentDescription,
+    ) {
+        SmallPlainButton(
+            onClick = null,
+            icon = AppIcons.MoreVert,
+            contentDescription = moreContentDescription,
+        )
+    }
+}
+
+private const val RULE_ACTION_TO_TOP = "to_top"
+private const val RULE_ACTION_TO_BOTTOM = "to_bottom"
+private const val RULE_ACTION_DELETE = "delete"

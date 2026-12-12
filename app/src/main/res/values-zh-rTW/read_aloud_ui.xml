@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_casting_rules_title">角色比對規則</string>
+    <string name="voice_casting_rules_entry_summary">編輯角色比對規則，或匯入、匯出規則檔案</string>
+    <string name="voice_casting_rules_summary">依陣列順序比對。character 填入角色名稱，pattern 填入規則運算式。將 afterDialogue 設為 true 可比對對話後的旁白；enabled 控制是否啟用。未符合規則時使用預設辨識方式。</string>
+    <string name="voice_casting_rules_example">範例：[{\"character\":\"張三\",\"pattern\":\"小張.*笑道\",\"afterDialogue\":false,\"enabled\":true}]</string>
+    <string name="voice_casting_rules_json">規則 JSON</string>
+    <string name="voice_casting_export_saved_rules">匯出已儲存的規則</string>
+    <string name="vox_tts_context">MiMo 上下文情緒辨識</string>
+    <string name="vox_tts_context_summary">在本機依相鄰段落判斷情緒，只傳送目前的朗讀文字和發音指令。</string>
+    <string name="vox_tts_buffer">朗讀緩衝</string>
+    <string name="vox_tts_buffer_summary">預先準備 %1$d 頁音訊，每頁約 600 字。</string>
+    <string name="vox_tts_chunk">單段合成上限</string>
+    <string name="vox_tts_chunk_summary">每段最多 %1$d 字，重新開始朗讀後生效。</string>
+    <string name="mimo_tts_endpoint_metered">按用量計費</string>
+    <string name="mimo_tts_endpoint_token_cn">Token Plan（中國區）</string>
+    <string name="mimo_tts_endpoint_token_sgp">Token Plan（新加坡）</string>
+    <string name="mimo_tts_endpoint_token_eu">Token Plan（歐洲）</string>
+    <string name="mimo_tts_endpoint_value">API 節點：%1$s</string>
+    <string name="mimo_tts_in_app_note">AI 語音由閱讀 Vox 產生並播放，不會安裝或修改 Android 系統的 TTS 引擎。朗讀文字會傳送至你選擇的 MiMo API 節點，請確認你有權處理相關內容，並同意服務提供者的條款及隱私權政策。</string>
+    <string name="mimo_tts_synthesis_settings">MiMo 聽書合成設定</string>
+    <string name="mimo_tts_temperature">取樣溫度</string>
+    <string name="mimo_tts_temperature_summary">數值越低，各段語氣越一致；數值越高，語氣變化越多。</string>
+    <string name="mimo_tts_retry_count">網路重試次數</string>
+    <string name="mimo_tts_retry_delay">重試基本等待時間</string>
+    <string name="mimo_tts_request_interval">最短請求間隔</string>
+    <string name="mimo_tts_request_interval_summary">服務限制請求頻率或同時預先合成多段音訊時，可延長間隔。</string>
+    <string name="mimo_tts_user_agent">User-Agent</string>
+    <string name="milliseconds_unit">毫秒</string>
+</resources>

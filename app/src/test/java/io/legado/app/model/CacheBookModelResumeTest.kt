@@ -3,9 +3,13 @@ package io.legado.app.model
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.model.cache.CacheDownloadActivity
 import io.legado.app.model.cache.CacheDownloadRequest
+import io.legado.app.model.cache.CacheDownloadSource
 import io.legado.app.model.cache.CacheDownloadStateStore
 import io.legado.app.model.cache.ChapterSelection
+import kotlinx.coroutines.CoroutineScope
+import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -94,6 +98,29 @@ class CacheBookModelResumeTest {
     }
 
     @Test
+    fun readerPreloadWhileBookPaused_keepsTheBookPaused() {
+        val model = newModel()
+        model.addRequest(
+            CacheDownloadRequest(
+                bookUrl = BOOK_URL,
+                selection = ChapterSelection.Range(0, 5),
+            )
+        )
+        assertTrue(model.pause())
+
+        model.addRequest(
+            CacheDownloadRequest(
+                bookUrl = BOOK_URL,
+                selection = ChapterSelection.Single(6),
+                source = CacheDownloadSource.ReadPreload,
+            )
+        )
+
+        assertTrue(model.isPaused())
+        assertFalse(model.hasLaunchableChapters())
+    }
+
+    @Test
     fun resumeBook_restoresAllPausedChaptersOnlyForThatModel() {
         val model = newModel()
         model.addRequest(
@@ -151,6 +178,27 @@ class CacheBookModelResumeTest {
         assertTrue(model.hasLaunchableChapters())
     }
 
+    @Test
+    fun recoverySeesDispatchedChapterBeforeAnyDownloadJobExists() {
+        val host = FakeHost()
+        val model = newModel(host)
+        val interrupted = IllegalStateException("interrupt before the chapter lookup")
+        var duringDispatch: CacheDownloadActivity? = null
+        model.addRequest(CacheDownloadRequest(BOOK_URL, ChapterSelection.Single(3)))
+        host.onDownloading = { indices ->
+            if (3 in indices) {
+                duringDispatch = model.recoveryActivity(globallyPaused = false)
+                throw interrupted
+            }
+        }
+
+        val result = runCatching { model.download(CoroutineScope(EmptyCoroutineContext), EmptyCoroutineContext) }
+
+        assertEquals(interrupted, result.exceptionOrNull())
+        assertEquals(CacheDownloadActivity.Running, duringDispatch)
+        assertEquals(null, model.recoveryActivity(globallyPaused = false))
+    }
+
     private fun newModel(
         host: FakeHost = FakeHost(),
         bookUrl: String = BOOK_URL,
@@ -164,14 +212,18 @@ class CacheBookModelResumeTest {
         return model
     }
 
-    private class FakeHost : CacheBookModel.Host {
+    internal class FakeHost : CacheBookModel.Host {
         override val stateStore = CacheDownloadStateStore()
         override val cacheBookMap = ConcurrentHashMap<String, CacheBookModel>()
-        override fun incrementSuccessCount(): Int = 0
+        override fun incrementSuccessCount(bookUrl: String, chapterIndex: Int): Int = 0
         override fun onTaskQueuesChanged(bookUrl: String) = Unit
         override fun onTaskRemoved(bookUrl: String, clearState: Boolean) = Unit
         override fun onExplicitBookQueued(bookUrl: String) = Unit
-        override fun emitDownloadingIndices(bookUrl: String, indices: Set<Int>) = Unit
+        var onDownloading: ((Set<Int>) -> Unit)? = null
+
+        override fun emitDownloadingIndices(bookUrl: String, indices: Set<Int>) {
+            onDownloading?.invoke(indices)
+        }
         override fun emitDownloadError(bookUrl: String, indices: Set<Int>) = Unit
         override fun emitChapterCached(chapter: BookChapter) = Unit
         override fun errorIndices(bookUrl: String): Set<Int> = emptySet()

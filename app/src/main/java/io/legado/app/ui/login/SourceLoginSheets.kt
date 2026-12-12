@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -25,7 +26,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,13 +40,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.data.entities.rule.ExploreKind
-import io.legado.app.ui.about.MarkdownSheet
+import io.legado.app.help.http.handleRenderProcessGone
+import io.legado.app.ui.widget.components.modalBottomSheet.MarkdownSheet
+import io.legado.app.ui.rss.read.VisibleWebViewCompose
+import io.legado.app.ui.theme.ComposeEngine
 import io.legado.app.ui.theme.LegadoTheme
-import io.legado.app.ui.theme.ThemeResolver
 import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.ui.widget.components.explore.ExploreKindMultiTypeItem
@@ -53,9 +55,11 @@ import io.legado.app.ui.widget.components.explore.FlexItemLayout
 import io.legado.app.ui.widget.components.explore.calculateFlexRows
 import io.legado.app.ui.widget.components.icon.AppIcons
 import io.legado.app.ui.widget.components.log.AppLogSheet
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenu
-import io.legado.app.ui.widget.components.menuItem.RoundDropdownMenuItem
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetAction
+import io.legado.app.ui.widget.components.modalBottomSheet.SheetMenuAction
+import kotlinx.collections.immutable.persistentListOf
+import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
 
 @Composable
 fun SourceLoginSheetHost(
@@ -92,13 +96,11 @@ fun SourceLoginSheetHost(
         title = stringResource(R.string.login_header),
         content = header?.content.orEmpty(),
         onDismissRequest = { onIntent(SourceLoginIntent.DismissSheet) },
-        endAction = {
-            MediumTonalButton(
-                icon = Icons.Default.ContentCopy,
-                contentDescription = stringResource(R.string.copy_text),
-                onClick = { header?.content?.let { onIntent(SourceLoginIntent.CopyLoginHeader(it)) } },
-            )
-        },
+        endSheetAction = SheetAction(
+            icon = Icons.Default.ContentCopy,
+            contentDescription = stringResource(R.string.copy_text),
+            onClick = { header?.content?.let { onIntent(SourceLoginIntent.CopyLoginHeader(it)) } },
+        ),
     )
     AppLogSheet(
         show = state.activeSheet == SourceLoginSheet.Log,
@@ -111,38 +113,36 @@ private fun SourceLoginFormSheet(
     state: SourceLoginUiState,
     onIntent: (SourceLoginIntent) -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     AppModalBottomSheet(
         show = state.activeSheet == SourceLoginSheet.Form,
         onDismissRequest = { onIntent(SourceLoginIntent.Back) },
         title = state.title,
-        startAction = {
-            Box {
-                MediumTonalButton(
-                    icon = AppIcons.MoreVert,
-                    contentDescription = stringResource(R.string.menu),
-                    onClick = { menuExpanded = true },
-                )
-                RoundDropdownMenu(menuExpanded, { menuExpanded = false }) { dismiss ->
-                    RoundDropdownMenuItem(stringResource(R.string.show_login_header), onClick = {
-                        dismiss(); onIntent(SourceLoginIntent.ShowLoginHeader)
-                    })
-                    RoundDropdownMenuItem(stringResource(R.string.del_login_header), onClick = {
-                        dismiss(); onIntent(SourceLoginIntent.DeleteLoginHeader)
-                    })
-                    RoundDropdownMenuItem(stringResource(R.string.log), onClick = {
-                        dismiss(); onIntent(SourceLoginIntent.ShowLog)
-                    })
-                }
-            }
-        },
-        endAction = {
-            MediumTonalButton(
-                icon = AppIcons.Check,
-                contentDescription = stringResource(R.string.ok),
-                onClick = { onIntent(SourceLoginIntent.Confirm) },
-            )
-        },
+        startSheetAction = SheetAction(
+            icon = AppIcons.MoreVert,
+            contentDescription = stringResource(R.string.menu),
+            menu = persistentListOf(
+                SheetMenuAction(
+                    id = "show_login_header",
+                    label = stringResource(R.string.show_login_header),
+                    onClick = { onIntent(SourceLoginIntent.ShowLoginHeader) },
+                ),
+                SheetMenuAction(
+                    id = "delete_login_header",
+                    label = stringResource(R.string.del_login_header),
+                    onClick = { onIntent(SourceLoginIntent.DeleteLoginHeader) },
+                ),
+                SheetMenuAction(
+                    id = "show_log",
+                    label = stringResource(R.string.log),
+                    onClick = { onIntent(SourceLoginIntent.ShowLog) },
+                ),
+            ),
+        ),
+        endSheetAction = SheetAction(
+            onClick = { onIntent(SourceLoginIntent.Confirm) },
+            icon = AppIcons.Check,
+            contentDescription = stringResource(R.string.ok),
+        ),
     ) {
         val rows = remember(state.rows) {
             calculateFlexRows(state.rows, maxSpan = 6) { row ->
@@ -232,7 +232,7 @@ private fun SourceLoginRow(
                 modifier = modifier,
                 backgroundColor = LegadoTheme.colorScheme.surface,
                 minHeight = 44.dp,
-                isMiuix = ThemeResolver.isMiuixEngine(LegadoTheme.composeEngine),
+                isMiuix = LegadoTheme.composeEngine == ComposeEngine.Miuix,
                 displayNameOverride = row.title,
                 valueOverride = value,
                 onValueChange = onValueChange,
@@ -246,7 +246,7 @@ private fun SourceLoginRow(
 
 private fun LoginRowLayoutUi.textAlign(): TextAlign = when (justify) {
     "flex_start" -> TextAlign.Start
-    "flex_end", "right" -> TextAlign.End
+    "flex_end" -> TextAlign.End
     else -> TextAlign.Center
 }
 
@@ -274,25 +274,39 @@ private fun SourceLoginWebSheet(
     onIntent: (SourceLoginIntent) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
 ) {
-    AppModalBottomSheet(
-        show = state.mode == SourceLoginMode.Web && !state.loading,
-        onDismissRequest = { onIntent(SourceLoginIntent.Back) },
-        title = state.title,
-        endAction = {
-            MediumTonalButton(
+    // Miuix 的超椭圆遮罩会把 WebView 包进离屏图层，部分 Android 13 设备可能在
+    // HWUI GLFunctorDrawable 绘制时原生崩溃（#2546）。在整个弹层外回退普通圆角，
+    // 避免仅包住 WebView 内容而遗漏 WindowBottomSheet 自身的遮罩。
+    CompositionLocalProvider(LocalSquircleEnabled provides false) {
+        AppModalBottomSheet(
+            show = state.mode == SourceLoginMode.Web && !state.loading,
+            onDismissRequest = { onIntent(SourceLoginIntent.Back) },
+            title = state.title,
+            endSheetAction = SheetAction(
+                onClick = { onIntent(SourceLoginIntent.Confirm) },
                 icon = AppIcons.Check,
                 contentDescription = stringResource(R.string.ok),
-                onClick = { onIntent(SourceLoginIntent.Confirm) },
-            )
-        },
-        contentPaddingEnabled = false,
-        sheetGesturesEnabled = false,
-    ) {
-        SourceLoginWebView(state, onIntent, onOpenExternalUrl)
+            ),
+            contentPaddingEnabled = false,
+            sheetGesturesEnabled = false,
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 520.dp)
+            ) {
+                SourceLoginWebView(
+                    state = state,
+                    onIntent = onIntent,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                )
+            }
+        }
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled", "WebViewClientOnReceivedSslError")
+// MissingOnRenderProcessGone：该规则按 Java PSI 查构造调用，看不到 Kotlin 匿名对象里的 override。
+@SuppressLint("SetJavaScriptEnabled", "WebViewClientOnReceivedSslError", "MissingOnRenderProcessGone")
 @Composable
 private fun SourceLoginWebView(
     state: SourceLoginUiState,
@@ -302,13 +316,11 @@ private fun SourceLoginWebView(
     val currentIntent by rememberUpdatedState(onIntent)
     val currentOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     var webView by remember { mutableStateOf<WebView?>(null) }
-    Box(Modifier
-        .fillMaxWidth()
-        .heightIn(min = 520.dp)) {
-        AndroidView(
+    Box(Modifier.fillMaxSize()) {
+        VisibleWebViewCompose(
             modifier = Modifier.fillMaxSize(),
-            factory = { context ->
-                WebView(context).apply {
+            onCreated = { createdWebView ->
+                createdWebView.apply {
                     settings.apply {
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         domStorageEnabled = true
@@ -319,7 +331,6 @@ private fun SourceLoginWebView(
                         displayZoomControls = false
                         state.headers[AppConst.UA_NAME]?.let { userAgentString = it }
                     }
-                    isNestedScrollingEnabled = true
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             url?.let { currentIntent(SourceLoginIntent.WebPageStarted(it)) }
@@ -338,6 +349,12 @@ private fun SourceLoginWebView(
                         @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
                         override fun shouldOverrideUrlLoading(view: WebView, url: String) =
                             handleUrl(Uri.parse(url))
+
+                        // 渲染进程被系统回收时默认会连带杀掉宿主进程
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: RenderProcessGoneDetail,
+                        ): Boolean = view.handleRenderProcessGone()
 
                         private fun handleUrl(uri: Uri): Boolean {
                             if (uri.scheme == "http" || uri.scheme == "https") return false
@@ -360,7 +377,6 @@ private fun SourceLoginWebView(
                     webView = this
                 }
             },
-            update = {},
         )
         if (state.webProgress in 0..99) {
             LinearProgressIndicator(
@@ -370,13 +386,10 @@ private fun SourceLoginWebView(
                     .align(Alignment.TopCenter),
             )
         }
-    }
-    DisposableEffect(Unit) {
-        onDispose { webView?.destroy() }
-    }
-    LaunchedEffect(state.checkingCookie) {
-        if (state.checkingCookie) {
-            state.webUrl?.let { webView?.loadUrl(it, state.headers) }
+        LaunchedEffect(state.checkingCookie) {
+            if (state.checkingCookie) {
+                state.webUrl?.let { webView?.loadUrl(it, state.headers) }
+            }
         }
     }
 }

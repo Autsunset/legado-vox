@@ -49,6 +49,10 @@ internal fun rememberReadBookColorTheme(
     preferences: ReadPreferences,
     isAppDark: Boolean,
 ): ThemeOverrideState? {
+    val uiConfig = LocalAppUiConfiguration.current
+    if (uiConfig.isEInkTheme) {
+        return null
+    }
     val paletteStyle = preferences.readMenuPaletteStyle
     return when (preferences.readBarStyle) {
         1 -> rememberReadBackgroundTheme(styleKey, isAppDark, paletteStyle)

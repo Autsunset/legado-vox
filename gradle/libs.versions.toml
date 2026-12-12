@@ -1,70 +1,80 @@
 [versions]
+oxygenx = "0.0.2-local.10"
+mlkitText = "16.0.1"
+onnxruntime = "1.28.0"
 
 accompanistWebview = "0.36.0"
-adaptive = "1.3.0-rc01"
-adaptiveLayout = "1.3.0-rc01"
-adaptiveNavigation = "1.3.0-rc01"
-animation = "1.11.4"
+adaptive = "1.3.0"
+adaptiveLayout = "1.3.0"
+adaptiveNavigation = "1.3.0"
+# Compose 整条线必须同版本。material3 1.5.0-alpha29 传递要求 foundation 1.13.0-alpha01，
+# 而 platform(compose-bom) 不是 enforcedPlatform：BOM 的 1.12.1 与显式 pin 都会被
+# "最高版本获胜"静默覆盖，整线落到缺少修复的 1.13.0-alpha01。
+# 1.13.0-beta01 才包含 "LayoutNode not found in RectList"（b/549552303）的完整修复，
+# 升级时请把 composeTrain 下的全部构件一起升。
+composeTrain = "1.13.0-beta01"
 biometric = "1.4.0-alpha07"
-coilCompose = "3.5.0"
-composeBom = "2026.06.01"
-constraintlayoutCompose = "1.1.1"
+coilCompose = "3.6.3"
+composeBom = "2026.09.00"
+constraintlayoutCompose = "1.1.2"
 coreSplashscreen = "1.2.0"
 datastorePreferences = "1.2.1"
-foundation = "1.11.4"
-kotlin = "2.4.0"
+# 与 vendored Miuix 源码（includeBuild）保持同一 KGP 版本，避免复合构建混用编译器。
+kotlin = "2.4.21"
 kotlinxSerialization = "1.11.0"
 kotlinxCoroutinesAndroid = "1.11.0"
 kotlinxSerializationJson = "1.11.0"
-kotlinxCollectionsImmutable = "0.5.1"
-ksp = "2.3.6"
-agp = "9.2.1"
-appcompat = "1.7.1"
+kotlinxCollectionsImmutable = "0.5.2"
+ksp = "2.3.12"
+# Android composite builds must use the same AGP as the pinned Miuix source.
+agp = "9.5.3"
+aboutlibraries = "15.3.0"
+appcompat = "1.8.0"
 colorpicker = "1.1.0"
-colorpicker-compose = "1.2.0"
+colorpicker-compose = "1.3.0"
 commonsText = "1.15.0"
-constraintlayout = "2.2.1"
+constraintlayout = "2.2.2"
 core = "1.19.0"
 flexbox = "3.0.0"
-fragment = "1.8.9"
-
-#不要更新版本
-hutool = "5.8.22"
+fragment = "1.9.0"
 
 libarchive = "1.1.6"
 lifecycle = "2.11.0"
-glide = "5.0.7"
+glide = "5.0.9"
 gson = "2.14.0"
 jsonPath = "3.0.0"
-ktor = "3.5.1"
+ktor = "3.6.0"
 # issue #3811，不要更新版本，新版引入了一个破坏性变更（详见https://github.com/jhy/jsoup/pull/2017）
 # 若要升级请确保相关代码不会受此变更影响（如AnalyzeByJSoup.kt、JsoupXpath库等）
-intellijMarkdown = "0.7.3"
+intellijMarkdown = "0.7.12"
 jsoup = "1.16.2"
 jsoupxpath = "2.5.5"
 coroutines = "1.11.0"
+kotlinxDatetime = "0.8.0"
 lifecycleViewmodelCompose = "2.11.0"
 liveeventbus = "1.8.14"
-navigation3 = "1.1.4"
-# 1.2.0-alpha02 修复了预测式返回手势中 NavigationEventInput.dispatchOnBackProgressed
-# 对已分离输入抛 IllegalStateException 的崩溃（1.1.2 仍会 checkNotNull 抛异常）。
-# 覆盖 navigation3 1.1.4 传递依赖的 1.1.2，等上游发布含该修复的稳定版后可移除。
-navigationevent = "1.2.0-alpha02"
+navigation3 = "1.2.0"
+# NavigationEvent 1.2 修复了预测式返回事件发往已分离输入时的崩溃；
+# 显式保持 1.2 系列，避免回退到尚未包含该修复的稳定版 1.1.2。
+navigationevent = "1.2.0"
 markwon = "4.6.2"
 material = "1.14.0"
-material3 = "1.5.0-alpha23"
+material3 = "1.5.0-beta01"
 material3IconsExtended = "1.7.8"
-materialKolor = "4.1.1"
+materialKolor = "6.0.0"
 media = "1.8.0"
-media3 = "1.8.0"
-navigationCompose = "2.9.8"
-okhttp = "5.4.0"
+media3 = "1.11.0"
+navigationCompose = "2.10.0"
+okhttp = "5.5.0"
 palette = "1.0.0"
 preference = "1.2.1"
 protobufJavalite = "4.26.1"
 quickChineseTransfer = "0.2.17"
-room = "2.8.4"
-robolectric = "4.16.1"
+# 书源 JS 通过 Packages.cn.hutool.* 直接调用，Hutool 作为书源运行时加密库保留在 classpath。
+# 应用代码不直接依赖它；加密走 JCA / help/crypto/CryptoUtils.kt。版本固定，勿升级（参考上游基线）。
+hutool = "5.8.22"
+room = "2.8.5"
+robolectric = "4.17"
 splitties = "3.0.0"
 rhino = "1.8.1"
 desugar = "2.1.5"
@@ -78,7 +88,7 @@ recyclerview = "1.4.0"
 #noinspection GradleDependency
 uiViewbinding = "1.9.4"
 viewpager2 = "1.1.0"
-webkit = "1.16.0"
+webkit = "1.17.0"
 collection = "1.6.0"
 
 zxingLite = "3.4.1"
@@ -87,40 +97,58 @@ koin-bom = "4.2.2"
 biometricKtx = "1.1.0"
 
 reorderable = "3.1.0"
-haze = "1.7.2"
+haze = "2.0.1"
 timber = "5.0.1"
-miuix = "0.9.3"
-backdrop = "2.0.0"
+telephoto = "0.19.0"
+miuix = "0.9.5-rc05-3c31e236eb92-SNAPSHOT"
+mochi = "0.4.0-legado.6e76e36ebac6"
+coui = "0.1.0-legado.25b4e6cc326a"
+backdrop = "2.0.1"
 capsule = "2.1.3"
 lyricViewx = "1.3.2"
 uiautomator = "2.4.0"
 benchmarkMacroJunit4 = "1.4.1"
-baselineprofile = "1.4.1"
+baselineprofile = "1.5.0"
 profileinstaller = "1.4.1"
 [libraries]
+oxygenx-bom = { module = "io.oxygenx:oxygenx-bom", version.ref = "oxygenx" }
+oxygenx-ui = { module = "io.oxygenx:oxygenx-ui" }
+oxygenx-icons-material = { module = "io.oxygenx:oxygenx-icons-material" }
+oxygenx-material3 = { module = "io.oxygenx:oxygenx-material3" }
+aboutlibraries-core = { module = "com.mikepenz:aboutlibraries-core", version.ref = "aboutlibraries" }
+onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
 
 accompanist-webview = { module = "com.google.accompanist:accompanist-webview", version.ref = "accompanistWebview" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "activity" }
 
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version = "1.10.0" }
+androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "biometricKtx" }
 androidx-collection = { module = "androidx.collection:collection", version.ref = "collection" }
 androidx-compose-adaptive = { module = "androidx.compose.material3.adaptive:adaptive", version.ref = "adaptive" }
 androidx-compose-adaptive-layout = { module = "androidx.compose.material3.adaptive:adaptive-layout", version.ref = "adaptiveLayout" }
 androidx-compose-adaptive-navigation = { module = "androidx.compose.material3.adaptive:adaptive-navigation", version.ref = "adaptiveNavigation" }
-androidx-compose-animation = { module = "androidx.compose.animation:animation", version.ref = "animation" }
+androidx-compose-animation = { module = "androidx.compose.animation:animation", version.ref = "composeTrain" }
+# BOM 只约束未列入 composeTrain 的 compose 构件；composeTrain 的显式版本更高，按"最高版本获胜"生效。
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
-androidx-compose-foundation = { module = "androidx.compose.foundation:foundation", version.ref = "foundation" }
-androidx-compose-material = { module = "androidx.compose.material:material" }
+androidx-compose-foundation = { module = "androidx.compose.foundation:foundation", version.ref = "composeTrain" }
+androidx-compose-foundation-layout = { module = "androidx.compose.foundation:foundation-layout", version.ref = "composeTrain" }
+androidx-compose-material = { module = "androidx.compose.material:material", version.ref = "composeTrain" }
+androidx-compose-material-ripple = { module = "androidx.compose.material:material-ripple", version.ref = "composeTrain" }
+androidx-compose-runtime = { module = "androidx.compose.runtime:runtime", version.ref = "composeTrain" }
 androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "navigation3" }
 androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "navigation3" }
 androidx-navigationevent = { module = "androidx.navigationevent:navigationevent", version.ref = "navigationevent" }
 androidx-navigationevent-compose = { module = "androidx.navigationevent:navigationevent-compose", version.ref = "navigationevent" }
 compose-materialIcons = { group = "androidx.compose.material", name = "material-icons-extended", version.ref = "material3IconsExtended" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
-androidx-compose-ui = { module = "androidx.compose.ui:ui" }
-androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
-androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+androidx-compose-ui = { module = "androidx.compose.ui:ui", version.ref = "composeTrain" }
+androidx-compose-ui-text = { module = "androidx.compose.ui:ui-text", version.ref = "composeTrain" }
+androidx-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4", version.ref = "composeTrain" }
+androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version.ref = "composeTrain" }
+androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling", version.ref = "composeTrain" }
+androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview", version.ref = "composeTrain" }
+androidx-compose-ui-util = { module = "androidx.compose.ui:ui-util", version.ref = "composeTrain" }
 androidx-compose-ui-viewbinding = { module = "androidx.compose.ui:ui-viewbinding", version.ref = "uiViewbinding" }
 androidx-constraintlayout-compose = { module = "androidx.constraintlayout:constraintlayout-compose", version.ref = "constraintlayoutCompose" }
 androidx-core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "coreSplashscreen" }
@@ -135,7 +163,8 @@ appcompat-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "
 androidx-constraintlayout = { module = "androidx.constraintlayout:constraintlayout", version.ref = "constraintlayout" }
 
 haze-core = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
-haze-materials = { module = "dev.chrisbanes.haze:haze-materials", version.ref = "haze" }
+haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
+hutool-crypto = { module = "cn.hutool:hutool-crypto", version.ref = "hutool" }
 koin-bom = { module = "io.insert-koin:koin-bom", version.ref = "koin-bom" }
 koin-core = { module = "io.insert-koin:koin-core" }
 koin-android = { group = "io.insert-koin", name = "koin-android" }
@@ -146,6 +175,7 @@ coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coilCo
 coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coilCompose" }
 coil-svg = { module = "io.coil-kt.coil3:coil-svg", version.ref = "coilCompose" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coilCompose" }
+telephoto-zoomable-image-coil3 = { module = "me.saket.telephoto:zoomable-image-coil3", version.ref = "telephoto" }
 core-ktx = { module = "androidx.core:core-ktx", version.ref = "core" }
 
 androidx-espresso-core = { module = "androidx.test.espresso:espresso-core", version = "3.7.0" }
@@ -156,17 +186,19 @@ fragment-ktx = { module = "androidx.fragment:fragment-ktx", version.ref = "fragm
 
 androidx-junit = { module = "androidx.test.ext:junit", version = "1.3.0" }
 
-hutool-crypto = { module = "cn.hutool:hutool-crypto", version.ref = "hutool" }
-
 kotlinx-collections-immutable = { module = "org.jetbrains.kotlinx:kotlinx-collections-immutable", version.ref = "kotlinxCollectionsImmutable" }
+kotlinx-datetime = { module = "org.jetbrains.kotlinx:kotlinx-datetime", version.ref = "kotlinxDatetime" }
 libarchive = { module = "me.zhanghai.android.libarchive:library", version.ref = "libarchive" }
 lifecycle-common-java8 = { module = "androidx.lifecycle:lifecycle-common-java8", version.ref = "lifecycle" }
 lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
 
-material-kolor = { module = "com.materialkolor:material-kolor", version.ref = "materialKolor" }
+material-kolor = { module = "com.materialkolor:material-kolor-material3", version.ref = "materialKolor" }
 media-media = { module = "androidx.media:media", version.ref = "media" }
 media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
 media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
+media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
+media3-exoplayer-dash = { module = "androidx.media3:media3-exoplayer-dash", version.ref = "media3" }
+media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 
 markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwon-image-glide = { module = "io.noties.markwon:image-glide", version.ref = "markwon" }
@@ -223,6 +255,7 @@ intellij-markdown = { module = "org.jetbrains:markdown-jvm", version.ref = "inte
 junit = { module = "junit:junit", version = "4.13.2" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
 
@@ -239,13 +272,18 @@ timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "tim
 
 # miuix
 miuix-core = { module = "top.yukonga.miuix.kmp:miuix-core", version.ref = "miuix" }
-miuix-blur-android = { module = "top.yukonga.miuix.kmp:miuix-blur-android", version.ref = "miuix" }
-miuix-icons-android = { module = "top.yukonga.miuix.kmp:miuix-icons-android", version.ref = "miuix" }
-miuix-preference-android = { module = "top.yukonga.miuix.kmp:miuix-preference-android", version.ref = "miuix" }
-miuix-ui-android = { module = "top.yukonga.miuix.kmp:miuix-ui-android", version.ref = "miuix" }
+miuix-blur = { module = "top.yukonga.miuix.kmp:miuix-blur", version.ref = "miuix" }
+miuix-glass = { module = "top.yukonga.miuix.kmp:miuix-glass", version.ref = "miuix" }
+miuix-icons-symbol = { module = "top.yukonga.miuix.kmp:miuix-icons-symbol", version.ref = "miuix" }
+miuix-preference = { module = "top.yukonga.miuix.kmp:miuix-preference", version.ref = "miuix" }
+miuix-ui = { module = "top.yukonga.miuix.kmp:miuix-ui", version.ref = "miuix" }
 
 capsule = { module = "io.github.kyant0:capsule", version.ref = "capsule" }
 backdrop = { module = "io.github.kyant0:backdrop", version.ref = "backdrop" }
+mochi-compose = { module = "io.github.feice11:mochi-compose", version.ref = "mochi" }
+mochi-ios = { module = "io.github.feice11:mochi-ios", version.ref = "mochi" }
+coui-material3 = { module = "io.github.itoseo:coui-material3", version.ref = "coui" }
+coui-icons = { module = "io.github.itoseo:coui-icons", version.ref = "coui" }
 lyricViewx = { module = "com.github.Moriafly:LyricViewX", version.ref = "lyricViewx" }
 androidx-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
 androidx-benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "benchmarkMacroJunit4" }
@@ -256,6 +294,7 @@ coroutines = ["kotlinx-coroutines-core", "kotlinx-coroutines-android"]
 androidTest = ["androidx-espresso-core", "androidx-junit", "androidx-runner"]
 
 [plugins]
+aboutlibraries-android = { id = "com.mikepenz.aboutlibraries.plugin.android", version.ref = "aboutlibraries" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
