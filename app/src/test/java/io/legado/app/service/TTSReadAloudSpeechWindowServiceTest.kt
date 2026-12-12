@@ -110,6 +110,7 @@ class TTSReadAloudSpeechWindowServiceTest {
 
     @Test
     fun refillSkipsAnAheadCueThatFailedDuringSubmission() {
+        settings.value = settings.value.copy(ttsParagraphInterval = 0)
         engine.failWhileSubmitting = "B"
         play("A", "B", "C", "D")
 
