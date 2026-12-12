@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+- Merge the MD3 mainline through `c42f9548`, including reader controls, settings search, voice casting, chapter audio downloads, and Web reader improvements.
+- Offer Core and Comic builds with the same Vox identity. Comic includes local manga OCR, text erasure and bubble detection.
+- Match the installed product before choosing the best available ABI or universal update.
+- Keep preloaded audiobook chapters independent of text caching. Prepare speech concurrently in playback order and place sound effects only in their intended chunks.
+- Preserve Vox speaker rules, MiMo dialects, endpoint selection and synthesis controls alongside upstream voice management.
+- Keep cache previews intact when parallel synthesis finishes, including quoted dialogue, line breaks and emoji.
+- Recognize fully qualified `.local` hostnames and avoid false local-network permission prompts for public IPv6 addresses.
+- Cancel stale chapter requests in the Web reader, restore progress safely after catalog changes, and avoid rewriting settings on page load.
+
 ## 1.1.7
 
 - Keep the Web server running independently of Android's data-sync service quota.
