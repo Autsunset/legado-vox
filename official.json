@@ -1,59 +1,99 @@
 {
-  "tag_name": "1.1.7",
-  "name": "Legado Vox 1.1.7",
-  "body": "## 更新内容\n\n- 修复 Web 服务长期运行时受到 Android 数据同步前台服务配额限制的问题。Wi-Fi 变化时只刷新通知。\n- Android 17 上，本地 AI 的连接测试和模型同步会申请本地网络权限，授权后自动重试。书源和 WebDAV 的局域网连接失败也会提示授权。\n- 修复 Legado Reader 插件读取同名书籍、回写阅读进度，以及 Web 服务状态和错误响应的问题。\n- 修复朗读队列为空时丢失已选云端音色的问题。调整语速后会沿用正确的合成方式。\n- 应用内检查更新会重新验证缓存。缓存未提供新版本时，会继续查询 GitHub 发布数据。\n\n## 安装\n\n可直接覆盖安装 1.1.6。绝大多数 Android 手机选择 `arm64-v8a`，旧款 32 位 ARM 设备选择 `armeabi-v7a`，架构不确定时选择 `universal`。所有 APK 均使用 Vox 原发行证书签名，可用 `SHA256SUMS.txt` 校验下载文件。\n",
+  "tag_name": "1.2.0",
+  "name": "Legado Vox 1.2.0",
+  "body": "## 阅读 Vox 1.2.0\n\n本次同步 Legado with MD3 至 `c42f9548`，保留 Vox 的独立包名、发行签名和应用内 MiMo 听书。\n\n### 阅读与听书\n\n- 合入阅读器亮度滑块、设置搜索、角色配音、章节音频下载和漫画阅读等上游改进。\n- 阅读页和听书播放器共用同一份预下载设置。提前合成多段时按原文顺序播放，长段落切分不会重复触发音效。\n- 保留角色匹配规则、MiMo 方言、节点和重试设置。缓存预览能正确显示引号、换行和表情。\n- 修复调整 MiMo 音色语速时可能出现的音频处理异常，补齐繁体中文朗读选项。\n- 修复局域网地址识别和安装包筛选问题。Web 阅读器快速切章时丢弃旧响应，目录缩短后自动回到有效章节。\n\n### 如何升级\n\n数据库结构有较多变化，升级前建议先在“设置 → 备份与恢复”创建备份。使用 Vox 正式版的用户可直接覆盖安装，不必卸载。\n\n- **core 基础版**：适合日常阅读和听书。\n- **comic 漫画增强版**：另含本地漫画文字识别、气泡检测和擦字模型，体积更大。\n- 多数手机选 `arm64-v8a`；旧款 32 位 ARM 设备选 `armeabi-v7a`；不确定时选 `universal`。\n\n两种版本使用相同包名和签名，不能并排安装。可用 `SHA256SUMS.txt` 校验下载文件。`mapping-*.txt.gz` 仅用于排查崩溃，不需要安装。\n",
   "prerelease": false,
-  "created_at": "2026-12-09T10:59:24Z",
+  "created_at": "2026-12-12T23:02:55Z",
   "assets": [
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.7/legado-vox-1.1.7-arm64-v8a.apk",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/legado-vox-1.2.0-comic-arm64-v8a.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-12-09T11:26:21Z",
-      "id": 855068447,
-      "name": "legado-vox-1.1.7-arm64-v8a.apk",
+      "created_at": "2026-12-12T23:31:56Z",
+      "download_count": 0,
+      "id": 872212755,
+      "name": "legado-vox-1.2.0-comic-arm64-v8a.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/855068447",
-      "download_count": 0
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872212755"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.7/legado-vox-1.1.7-armeabi-v7a.apk",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/legado-vox-1.2.0-comic-armeabi-v7a.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-12-09T11:26:21Z",
-      "id": 855068442,
-      "name": "legado-vox-1.1.7-armeabi-v7a.apk",
+      "created_at": "2026-12-12T23:32:16Z",
+      "download_count": 0,
+      "id": 872213565,
+      "name": "legado-vox-1.2.0-comic-armeabi-v7a.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/855068442",
-      "download_count": 0
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872213565"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.7/legado-vox-1.1.7-universal.apk",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/legado-vox-1.2.0-comic-universal.apk",
       "content_type": "application/vnd.android.package-archive",
-      "created_at": "2026-12-09T11:26:21Z",
-      "id": 855068439,
-      "name": "legado-vox-1.1.7-universal.apk",
+      "created_at": "2026-12-12T23:32:31Z",
+      "download_count": 0,
+      "id": 872214209,
+      "name": "legado-vox-1.2.0-comic-universal.apk",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/855068439",
-      "download_count": 0
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872214209"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.7/mapping.txt.gz",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/legado-vox-1.2.0-core-arm64-v8a.apk",
+      "content_type": "application/vnd.android.package-archive",
+      "created_at": "2026-12-12T23:33:15Z",
+      "download_count": 0,
+      "id": 872216349,
+      "name": "legado-vox-1.2.0-core-arm64-v8a.apk",
+      "state": "uploaded",
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872216349"
+    },
+    {
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/legado-vox-1.2.0-core-armeabi-v7a.apk",
+      "content_type": "application/vnd.android.package-archive",
+      "created_at": "2026-12-12T23:33:24Z",
+      "download_count": 0,
+      "id": 872216803,
+      "name": "legado-vox-1.2.0-core-armeabi-v7a.apk",
+      "state": "uploaded",
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872216803"
+    },
+    {
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/legado-vox-1.2.0-core-universal.apk",
+      "content_type": "application/vnd.android.package-archive",
+      "created_at": "2026-12-12T23:34:50Z",
+      "download_count": 0,
+      "id": 872221146,
+      "name": "legado-vox-1.2.0-core-universal.apk",
+      "state": "uploaded",
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872221146"
+    },
+    {
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/mapping-comic.txt.gz",
       "content_type": "application/gzip",
-      "created_at": "2026-12-09T11:27:39Z",
-      "id": 855072799,
-      "name": "mapping.txt.gz",
+      "created_at": "2026-12-12T23:34:58Z",
+      "download_count": 0,
+      "id": 872221501,
+      "name": "mapping-comic.txt.gz",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/855072799",
-      "download_count": 0
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872221501"
     },
     {
-      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.1.7/SHA256SUMS.txt",
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/mapping-core.txt.gz",
+      "content_type": "application/gzip",
+      "created_at": "2026-12-12T23:35:06Z",
+      "download_count": 0,
+      "id": 872221862,
+      "name": "mapping-core.txt.gz",
+      "state": "uploaded",
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872221862"
+    },
+    {
+      "browser_download_url": "https://github.com/Autsunset/legado-vox/releases/download/1.2.0/SHA256SUMS.txt",
       "content_type": "text/plain; charset=utf-8",
-      "created_at": "2026-12-09T11:27:39Z",
-      "id": 855072797,
+      "created_at": "2026-12-12T23:35:14Z",
+      "download_count": 0,
+      "id": 872222205,
       "name": "SHA256SUMS.txt",
       "state": "uploaded",
-      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/855072797",
-      "download_count": 0
+      "url": "https://api.github.com/repos/Autsunset/legado-vox/releases/assets/872222205"
     }
   ]
 }
