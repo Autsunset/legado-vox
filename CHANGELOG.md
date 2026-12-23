@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+- Fix manual update checks that could miss a result when a request completes quickly.
+- Keep a detected stable update available when the optional lookup for other releases times out.
+- Recognize the Vox signing certificate, refresh update manifests, and use a working download mirror.
+
 ## 1.3.0
 
 - Save speaker rules per book and inherit existing global rules until the first book-specific save.

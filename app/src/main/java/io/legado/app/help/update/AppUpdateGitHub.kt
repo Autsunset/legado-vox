@@ -5,17 +5,17 @@ import io.legado.app.constant.AppConst
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.newCallResponse
-import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.text
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Headers
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.Instant
 import java.time.ZoneId
@@ -24,6 +24,9 @@ import java.time.format.DateTimeFormatter
 object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
 
     private val otherSettingsGateway get() = org.koin.core.context.GlobalContext.get().get<io.legado.app.domain.gateway.OtherSettingsGateway>()
+
+    // Update metadata uses platform TLS verification, independent of book-source HTTP settings.
+    private val updateClient by lazy { OkHttpClient() }
 
     private const val repoPath = "Autsunset/legado-vox"
     private const val githubApiBaseUrl = "https://api.github.com/repos/$repoPath/releases"
@@ -83,8 +86,8 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
     private suspend fun fetchManifest(address: String, expectsPreRelease: Boolean): GithubRelease? {
         return try {
             withTimeoutOrNull(manifestTimeoutMillis) {
-                val response = okHttpClient.newCallResponse {
-                    url(address)
+                val response = updateClient.newCallResponse {
+                    url("$address?check=${System.currentTimeMillis()}")
                     header("Cache-Control", "no-cache")
                 }
                 response.use {
@@ -171,7 +174,7 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
     }
 
     private suspend fun getApiReleaseByTag(tag: String): GithubRelease? {
-        val response = okHttpClient.newCallResponse {
+        val response = updateClient.newCallResponse {
             url("$githubApiBaseUrl/tags/$tag")
             addGithubApiHeaders()
         }
@@ -184,7 +187,7 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
     }
 
     private suspend fun getGithubApiBody(url: String): String {
-        val response = okHttpClient.newCallResponse {
+        val response = updateClient.newCallResponse {
             url(url)
             addGithubApiHeaders()
             header("Cache-Control", "no-cache")
@@ -210,11 +213,9 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
      * 可直接 await 的版本检查：启动自动检查这类需要"检查完再决定下一步"的调用方用它，
      * 避免 [Coroutine] 回调在协程过快完成时被跳过的老问题。
      */
-    suspend fun checkNow(): AppUpdate.UpdateInfo = try {
-        withTimeout(checkTimeoutMillis) { resolveLatest() }
-    } catch (_: TimeoutCancellationException) {
-        // 超时本身也是 CancellationException，直接外抛会连带取消调用方的启动协程。
-        throw NoStackTraceException("检查更新超时")
+    suspend fun checkNow(): AppUpdate.UpdateInfo = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(checkTimeoutMillis) { resolveLatest() }
+            ?: throw NoStackTraceException("检查更新超时")
     }
 
     private suspend fun resolveLatest(): AppUpdate.UpdateInfo {
@@ -324,7 +325,14 @@ internal suspend fun findAppUpdate(
         return manifestUpdate
     }
     return try {
-        newestUpdate(loadApiReleases() + manifests)
+        // With ALL selected a missing beta manifest triggers an optional API lookup.
+        // Leave time for the caller to display the update we already found.
+        val apiReleases = if (manifestUpdate != null) {
+            withTimeoutOrNull(2_500L) { loadApiReleases() } ?: return manifestUpdate
+        } else {
+            loadApiReleases()
+        }
+        newestUpdate(apiReleases + manifests)
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {

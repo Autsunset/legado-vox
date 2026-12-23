@@ -10,7 +10,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.domain.gateway.BackupSettingsGateway
 import io.legado.app.domain.gateway.OtherSettingsGateway
 import io.legado.app.help.CrashHandler
-import io.legado.app.help.update.AppUpdate
+import io.legado.app.help.update.AppUpdateGitHub
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.compress.ZipUtils
@@ -23,6 +23,7 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.list
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.openOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -78,24 +79,20 @@ class AboutViewModel(
     }
 
     private fun checkUpdate() {
+        if (_uiState.value.dialog is AboutDialog.CheckingUpdate) return
         _uiState.update { it.copy(dialog = AboutDialog.CheckingUpdate) }
-        AppUpdate.gitHubUpdate?.run {
-            check(viewModelScope)
-                .onSuccess { updateInfo ->
-                    _uiState.update {
-                        it.copy(
-                            dialog = null,
-                            sheet = AboutSheet.Update(updateInfo)
-                        )
-                    }
-                }.onError { e ->
-                    _uiState.update { it.copy(dialog = null) }
-                    _effects.tryEmit(
-                        AboutEffect.ShowToast("${context.getString(R.string.check_update)}\n${e.localizedMessage}")
-                    )
-                }.onFinally {
-                    _uiState.update { it.copy(dialog = null) }
-                }
+        viewModelScope.launch {
+            try {
+                val info = AppUpdateGitHub.checkNow()
+                _uiState.update { it.copy(dialog = null, sheet = AboutSheet.Update(info)) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update { it.copy(dialog = null) }
+                _effects.tryEmit(
+                    AboutEffect.ShowToast("${context.getString(R.string.check_update)}\n${error.localizedMessage}")
+                )
+            }
         }
     }
 

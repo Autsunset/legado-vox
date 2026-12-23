@@ -33,10 +33,10 @@ internal enum class AppUpdateEndpoint(val value: String) {
 }
 
 /**
- * GitHub 反代前缀。`ghfast.top` 只是当前默认值，第三方镜像随时可能失效；
+ * GitHub 反代前缀。`gh-proxy.com` 只是当前默认值，第三方镜像随时可能失效；
  * 换镜像只需要改这一处，设置项保存的是语义值而不是域名。
  */
-internal const val UPDATE_MIRROR_PREFIX = "https://ghfast.top/"
+internal const val UPDATE_MIRROR_PREFIX = "https://gh-proxy.com/"
 
 internal fun githubManifestUrl(repoPath: String, channel: String): String =
     "https://raw.githubusercontent.com/$repoPath/update-manifests/$channel.json"

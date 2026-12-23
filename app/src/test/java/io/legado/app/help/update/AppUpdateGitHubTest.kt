@@ -1,12 +1,36 @@
 package io.legado.app.help.update
 
+import io.legado.app.constant.AppConst
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Headers
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.io.File
 import java.time.ZoneOffset
 
 class AppUpdateGitHubTest {
+
+    @Test
+    fun officialChannelRecognizesVoxSigningCertificate() {
+        val certificate = listOf(File("../signing-certificate.sha256"), File("signing-certificate.sha256"))
+            .first { it.isFile }
+        val fingerprint = certificate.readLines().single { it.startsWith("SHA256:") }
+            .substringAfter("SHA256:").trim().replace(":", "")
+        assertEquals(fingerprint, AppConst.OFFICIAL_SIGNATURE)
+    }
+
+    @Test
+    fun slowApiCannotHideOfficialUpdateWhenBetaManifestIsMissing() = runTest {
+        val update = withTimeoutOrNull(5_000) {
+            findAppUpdate("1.2.0", AppVariant.ALL, listOf("arm64-v8a"), listOf(release("1.3.0"))) {
+                awaitCancellation()
+            }
+        }
+        assertEquals("1.3.0", update?.versionName)
+    }
 
     @Test
     fun `current version in manifest falls back to newer official API release`() = runBlocking {
