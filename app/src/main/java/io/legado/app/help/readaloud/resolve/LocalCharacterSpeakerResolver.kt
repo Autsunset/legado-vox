@@ -26,22 +26,25 @@ object LocalCharacterSpeakerResolver {
         val aliases = buildAliasCandidates(characters)
         if (aliases.isEmpty()) return segments
 
+        val candidates = characters.groupBy { it.name }
+        val activeRules = rules.filter { it.enabled }.mapNotNull { rule ->
+            val owner = candidates[rule.character]?.singleOrNull() ?: return@mapNotNull null
+            val regex = runCatching { rule.regex() }.getOrNull() ?: return@mapNotNull null
+            Triple(rule.afterDialogue, regex, owner)
+        }
         return segments.map { segment ->
             if (segment.userLocked || segment.roleType !in setOf(SpeechRoleType.Character, SpeechRoleType.Thought)) return@map segment
-            if (!segment.shouldResolve && rules.none { it.enabled }) return@map segment
+            if (!segment.shouldResolve && activeRules.isEmpty()) return@map segment
             val paragraph = paragraphsByIndex[segment.paragraphIndex] ?: return@map segment
             val start = segment.start.coerceIn(0, paragraph.text.length)
             val end = segment.end.coerceIn(start, paragraph.text.length)
             val before = paragraph.text.substring(0, start).takeLast(CONTEXT_LENGTH)
             val after = paragraph.text.substring(end).take(CONTEXT_LENGTH)
-            val ruleCharacter = rules.asSequence().filter { it.enabled }.firstNotNullOfOrNull { rule ->
-                val context = if (rule.afterDialogue) after else before
-                if (runCatching { Regex(rule.pattern).containsMatchIn(context) }.getOrDefault(false)) {
-                    characters.singleOrNull { it.name == rule.character }
-                } else null
-            }
+            val ruleCharacter = activeRules.firstOrNull { (afterDialogue, regex, _) ->
+                regex.containsMatchIn(if (afterDialogue) after else before)
+            }?.third
             if (ruleCharacter == null && !segment.shouldResolve) return@map segment
-            val matches = aliases.asSequence()
+            val character = ruleCharacter ?: aliases.asSequence()
                 .filter { candidate ->
                     candidate.matchesBefore(before, segment.roleType) ||
                         candidate.matchesAfter(after)
@@ -49,8 +52,7 @@ object LocalCharacterSpeakerResolver {
                 .map(AliasCandidate::character)
                 .distinctBy(SpeakerCharacter::id)
                 .take(2)
-                .toList()
-            val character = ruleCharacter ?: matches.singleOrNull() ?: return@map segment
+                .singleOrNull() ?: return@map segment
             segment.copy(
                 characterId = character.id,
                 characterName = character.name,

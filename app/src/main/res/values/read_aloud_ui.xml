@@ -12,4 +12,9 @@
     <string name="vox_tts_buffer_summary">Prepare up to %1$d pages of audio ahead, at about 600 characters per page.</string>
     <string name="vox_tts_chunk">Maximum passage length</string>
     <string name="vox_tts_chunk_summary">%1$d characters per passage. Changes take effect when you restart reading aloud.</string>
+    <string name="casting_before">Before dialogue</string>
+    <string name="casting_after">After dialogue</string>
+    <string name="casting_used_voices">Used in this book</string>
+    <string name="casting_book_rules">Rules for this book</string>
+    <string name="casting_search">Search characters or voices</string>
 </resources>

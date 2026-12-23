@@ -42,6 +42,8 @@ object SpeechIdentity {
         }
     )
 
+    fun rulesRevision(json: String): String = sha256(json)
+
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(StandardCharsets.UTF_8))
         .joinToString("") { byte -> "%02x".format(byte) }

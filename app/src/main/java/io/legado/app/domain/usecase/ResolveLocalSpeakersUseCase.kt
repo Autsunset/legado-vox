@@ -12,6 +12,8 @@ import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.help.readaloud.resolve.LocalCharacterSpeakerResolver
+import io.legado.app.help.readaloud.resolve.SpeakerMatchRules
+import io.legado.app.help.readaloud.resolve.speakerRulesFor
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +31,7 @@ class ResolveLocalSpeakersUseCase(
         now: Long = System.currentTimeMillis(),
     ): ChapterSpeechAnalysisResult {
         val profiles = withContext(Dispatchers.IO) {
-            bookKnowledgeGateway.getCharacterProfiles(analysisResult.analysis.bookUrl, 200)
+            bookKnowledgeGateway.getCharacterProfiles(analysisResult.analysis.bookUrl, 500)
                 .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
         }
         val characters = profiles.map { profile ->
@@ -53,9 +55,9 @@ class ResolveLocalSpeakersUseCase(
                 updatedAt = profile.updatedAt,
             )
         }
-        val rules = io.legado.app.help.readaloud.resolve.SpeakerMatchRules.parseOrEmpty(settingsGateway.currentSettings.speakerMatchRulesJson)
+        val rulesJson = settingsGateway.currentSettings.speakerRulesFor(analysisResult.analysis.bookUrl)
         val characterRevision = buildString {
-            append(io.legado.app.utils.GSON.toJson(rules))
+            append(SpeechIdentity.rulesRevision(rulesJson))
             append(':')
             append(LocalCharacterSpeakerResolver.VERSION)
             append(':')
@@ -84,7 +86,7 @@ class ResolveLocalSpeakersUseCase(
             paragraphs = paragraphs,
             segments = resetSegments,
             characters = characters,
-            rules = rules,
+            rules = SpeakerMatchRules.parseOrEmpty(rulesJson),
         )
         val status = if (resolved.any { it.needsSpeakerResolution }) {
             SpeechAnalysisStatus.Partial

@@ -12,4 +12,9 @@
     <string name="vox_tts_buffer_summary">提前准备 %1$d 页音频，每页约 600 字。</string>
     <string name="vox_tts_chunk">单段合成上限</string>
     <string name="vox_tts_chunk_summary">每段最多 %1$d 字，重新开始朗读后生效。</string>
+    <string name="casting_before">对白前</string>
+    <string name="casting_after">对白后</string>
+    <string name="casting_used_voices">仅本书已用音色</string>
+    <string name="casting_book_rules">本书规则</string>
+    <string name="casting_search">搜索角色或音色</string>
 </resources>

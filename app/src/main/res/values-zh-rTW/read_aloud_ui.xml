@@ -27,4 +27,9 @@
     <string name="mimo_tts_request_interval_summary">服務限制請求頻率或同時預先合成多段音訊時，可延長間隔。</string>
     <string name="mimo_tts_user_agent">User-Agent</string>
     <string name="milliseconds_unit">毫秒</string>
+    <string name="casting_before">對話前</string>
+    <string name="casting_after">對話後</string>
+    <string name="casting_used_voices">僅本書已用音色</string>
+    <string name="casting_book_rules">本書規則</string>
+    <string name="casting_search">搜尋角色或音色</string>
 </resources>

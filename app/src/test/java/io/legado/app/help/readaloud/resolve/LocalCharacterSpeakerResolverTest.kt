@@ -10,6 +10,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LocalCharacterSpeakerResolverTest {
+    @Test fun bookOverridesPreserveLegacyDefaultsAndExplicitEmptyLists() {
+        val settings = io.legado.app.domain.model.settings.ReadAloudSettings(
+            speakerMatchRulesJson = """[{"character":"张三","pattern":"小张"}]"""
+        )
+        val rules = List(501) { SpeakerMatchRule("李四", "小李$it") }
+        val json = SpeakerMatchRules.serialize(rules)
+        val saved = settings.withSpeakerRules("A", json).withSpeakerRules("B", "[]")
+        assertEquals(json, saved.speakerRulesFor("A"))
+        assertEquals("[]", saved.speakerRulesFor("B"))
+        assertEquals(settings.speakerMatchRulesJson, saved.speakerRulesFor("C"))
+        assertEquals(rules, SpeakerMatchRules.parse("""{"characters":{},"matchRules":$json}"""))
+    }
+
     @Test fun `custom rules match actions and aliases and survive JSON export`() {
         val p = paragraph("小张握紧拳头：“不答应！”")
         val rules = SpeakerMatchRules.parse("[{\"character\":\"张三\",\"pattern\":\"小张.*\"}]")

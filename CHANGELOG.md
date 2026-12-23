@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Save speaker rules per book and inherit existing global rules until the first book-specific save.
+- Search characters and voice names, collapse the cast, and filter voice choices to voices used in this book.
+- Edit individual rules or JSON, import VoxEngine profiles and export ordered rule lists. Support up to 1,000 rules and reuse compiled patterns.
+- Sync MD3 Android updates through `b63553c9` for backup and restore, WebDAV, audio source changes, reader controls, theme refresh and AI model lists.
+
 ## 1.2.0
 
 - Merge the MD3 mainline through `c42f9548`, including reader controls, settings search, voice casting, chapter audio downloads, and Web reader improvements.

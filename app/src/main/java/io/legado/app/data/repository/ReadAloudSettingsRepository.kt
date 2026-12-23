@@ -127,6 +127,7 @@ internal fun Preferences.toReadAloudSettings(): ReadAloudSettings = ReadAloudSet
     contentSelectSpeakMode = compatDsValue(ReadAloudKeys.ContentSelectSpeakMode, 0),
     audioPreDownloadNum = compatDsValue(ReadAloudKeys.AudioPreDownloadNum, 10),
     ttsPreSynthesisConcurrency = compatDsValue(ReadAloudKeys.PreSynthesisConcurrency, 3),
+    bookSpeakerRulesJson = compatDsValue(ReadAloudKeys.BookSpeakerRules, "{}"),
     speakerMatchRulesJson = compatDsValue(ReadAloudKeys.SpeakerMatchRules, "[]"),
     ttsContextEnabled = compatDsValue(ReadAloudKeys.TtsContextEnabled, true),
     ttsBufferPages = compatDsValue(ReadAloudKeys.TtsBufferPages, 2),
@@ -193,6 +194,7 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
     PreferKey.contentSelectSpeakMod to contentSelectSpeakMode,
     PreferKey.audioPreDownloadNum to audioPreDownloadNum,
     PreferKey.ttsPreSynthesisConcurrency to ttsPreSynthesisConcurrency,
+    ReadAloudKeys.BookSpeakerRules.name to bookSpeakerRulesJson,
     ReadAloudKeys.SpeakerMatchRules.name to speakerMatchRulesJson,
     ReadAloudKeys.TtsContextEnabled.name to ttsContextEnabled,
     ReadAloudKeys.TtsBufferPages.name to ttsBufferPages,
@@ -200,6 +202,7 @@ internal fun ReadAloudSettings.toPrefMap(): Map<String, Any?> = mapOf(
 )
 
 private object ReadAloudKeys {
+    val BookSpeakerRules = stringPreferencesKey("bookSpeakerRules")
     val SpeakerMatchRules = stringPreferencesKey("speakerMatchRules")
     val TtsContextEnabled = booleanPreferencesKey("ttsContextEnabled")
     val TtsBufferPages = intPreferencesKey("ttsBufferPages")

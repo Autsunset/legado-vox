@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.ui.widget.components.button.series.MediumTonalButton
 import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.VoiceAudition
@@ -137,6 +138,7 @@ fun CastRoleRowActions(
  */
 @Composable
 fun CastRoleEditorPanel(
+    voices: List<VoiceOptionUi>,
     bookUrl: String,
     item: VoiceCastingItemUi,
     onSaved: () -> Unit,
@@ -156,8 +158,11 @@ fun CastRoleEditorPanel(
         mutableStateOf(data.voices.firstOrNull { it.id == item.voiceId }?.displayName.orEmpty())
     }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
-    val voiceOptions = remember(data.voices, pool) {
+    var usedOnly by remember(item.subjectId) { mutableStateOf(false) }
+    val voiceOptions = remember(data.voices, voices, pool, usedOnly) {
+        val used = voices.filter { it.usedInBook }.mapTo(mutableSetOf()) { it.id }
         data.voices
+            .filter { !usedOnly || it.id in used }
             .filter { pool.isBlank() || it.poolNames.contains(pool.trim()) }
             .map { CastOption(it.id, it.displayName) }
     }
@@ -168,6 +173,11 @@ fun CastRoleEditorPanel(
             .padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        MediumTonalButton(
+            onClick = { usedOnly = !usedOnly },
+            selected = usedOnly,
+            text = stringResource(R.string.casting_used_voices),
+        )
         CastFieldStack(
             specs = listOf(
                 CastFieldSpec(
@@ -294,9 +304,10 @@ fun CastNarratorEditorPanel(
     var voiceQuery by remember(item.subjectId) { mutableStateOf(item.voiceName) }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
     val defaultLabel = stringResource(R.string.cast_narrator_voice_default)
-    val options = remember(voices, defaultLabel) {
+    var usedOnly by remember(item.subjectId) { mutableStateOf(false) }
+    val options = remember(voices, defaultLabel, usedOnly) {
         listOf(CastOption("", defaultLabel)) +
-            voices.filter { it.selectable }.map { voice ->
+            voices.filter { it.selectable && (!usedOnly || it.usedInBook) }.map { voice ->
                 CastOption(
                     voice.id,
                     listOf(voice.name, voice.engineName)
@@ -311,6 +322,11 @@ fun CastNarratorEditorPanel(
             .padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        MediumTonalButton(
+            onClick = { usedOnly = !usedOnly },
+            selected = usedOnly,
+            text = stringResource(R.string.casting_used_voices),
+        )
         CastFieldStack(
             specs = listOf(
                 CastFieldSpec(

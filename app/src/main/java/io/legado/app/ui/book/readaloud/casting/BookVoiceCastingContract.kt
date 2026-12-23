@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.readaloud.casting
 
 import androidx.compose.runtime.Stable
+import io.legado.app.help.readaloud.resolve.SpeakerMatchRule
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
@@ -10,10 +11,21 @@ data class BookVoiceCastingUiState(
     val isLoading: Boolean = true,
     val items: ImmutableList<VoiceCastingItemUi> = persistentListOf(),
     val voices: ImmutableList<VoiceOptionUi> = persistentListOf(),
-    val rulesEditor: String? = null,
+    val characterQuery: String = "",
+    val charactersExpanded: Boolean = true,
+    val rulesEditor: RulesEditorUi? = null,
     val rulesError: String = "",
     /** 排版配置名：角色气泡弹层里「应用排版」那一节的候选，与高亮规则编辑弹层同一份来源。 */
     val configNames: ImmutableList<String> = persistentListOf(),
+)
+
+@Stable
+data class RulesEditorUi(
+    val rules: ImmutableList<SpeakerMatchRule> = persistentListOf(),
+    val query: String = "",
+    val raw: String? = null,
+    val editing: Int? = null,
+    val draft: SpeakerMatchRule = SpeakerMatchRule(),
 )
 
 @Stable
@@ -59,6 +71,7 @@ data class VoiceOptionUi(
     /** 引擎显示名（查不到时退回原始 engineId）。 */
     val engineName: String,
     val selectable: Boolean,
+    val usedInBook: Boolean = false,
 )
 
 enum class CastingSubjectKind {
@@ -70,9 +83,14 @@ enum class CastingSubjectKind {
 }
 
 sealed interface BookVoiceCastingIntent {
+    data class SearchCharacters(val query: String) : BookVoiceCastingIntent
+    data object ToggleCharacters : BookVoiceCastingIntent
+    data class EditRuleList(val editor: RulesEditorUi) : BookVoiceCastingIntent
+    data object ToggleJson : BookVoiceCastingIntent
+    data object ApplyRule : BookVoiceCastingIntent
+    data object DeleteRule : BookVoiceCastingIntent
     data object OpenRules : BookVoiceCastingIntent
     data object DismissRules : BookVoiceCastingIntent
-    data class EditRules(val json: String) : BookVoiceCastingIntent
     data object SaveRules : BookVoiceCastingIntent
     data object ImportRules : BookVoiceCastingIntent
     data object ExportRules : BookVoiceCastingIntent

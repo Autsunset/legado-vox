@@ -56,6 +56,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import io.legado.app.R
+import io.legado.app.help.readaloud.resolve.SpeakerMatchRule
+import io.legado.app.help.readaloud.resolve.SpeakerMatchRules
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.ui.book.knowledge.CharacterAvatarCropDialog
 import io.legado.app.ui.book.knowledge.CharacterAvatarSourceSheet
@@ -179,30 +181,23 @@ fun BookVoiceCastingScreen(
     AppModalBottomSheet(
         data = state.rulesEditor,
         onDismissRequest = { onIntent(BookVoiceCastingIntent.DismissRules) },
-        title = stringResource(R.string.voice_casting_rules_title),
-        endSheetAction = SheetAction(
+        title = stringResource(R.string.casting_book_rules),
+        endSheetAction = if (state.rulesEditor?.editing != null) null else SheetAction(
             onClick = { onIntent(BookVoiceCastingIntent.SaveRules) },
             icon = Icons.Default.Check,
             contentDescription = stringResource(R.string.save),
         ),
-    ) { rulesJson ->
+    ) { editor ->
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AppText(stringResource(R.string.voice_casting_rules_summary), style = LegadoTheme.typography.bodySmall)
-            AppText(stringResource(R.string.voice_casting_rules_example), style = LegadoTheme.typography.labelSmall)
-            AppTextField(
-                value = rulesJson,
-                onValueChange = { onIntent(BookVoiceCastingIntent.EditRules(it)) },
-                label = stringResource(R.string.voice_casting_rules_json),
-                isError = state.rulesError.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 360.dp),
-            )
+            RuleEditorContent(editor, onIntent)
             if (state.rulesError.isNotBlank()) {
                 AppText(state.rulesError, color = LegadoTheme.colorScheme.error)
             }
+            if (editor.editing != null) return@Column
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MediumTonalButton(
                     onClick = { onIntent(BookVoiceCastingIntent.ImportRules) },
@@ -213,6 +208,92 @@ fun BookVoiceCastingScreen(
                     onClick = { onIntent(BookVoiceCastingIntent.ExportRules) },
                     text = stringResource(R.string.voice_casting_export_saved_rules),
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuleEditorContent(editor: RulesEditorUi, onIntent: (BookVoiceCastingIntent) -> Unit) {
+    fun update(next: RulesEditorUi) = onIntent(BookVoiceCastingIntent.EditRuleList(next))
+    val draft = editor.draft
+    if (editor.editing != null) {
+        AppTextField(
+            value = draft.character,
+            onValueChange = { update(editor.copy(draft = draft.copy(character = it))) },
+            label = stringResource(R.string.character_name),
+            singleLine = true,
+        )
+        AppTextField(
+            value = draft.pattern,
+            onValueChange = { update(editor.copy(draft = draft.copy(pattern = it))) },
+            label = stringResource(R.string.regex),
+            maxLines = 5,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MediumTonalButton(
+                onClick = { update(editor.copy(draft = draft.copy(afterDialogue = !draft.afterDialogue))) },
+                text = stringResource(if (draft.afterDialogue) R.string.casting_after else R.string.casting_before),
+            )
+            MediumTonalButton(
+                onClick = { update(editor.copy(draft = draft.copy(enabled = !draft.enabled))) },
+                selected = draft.enabled,
+                text = stringResource(if (draft.enabled) R.string.enabled else R.string.disabled),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MediumTonalButton({ update(editor.copy(editing = null)) }, text = stringResource(R.string.cancel))
+            if (editor.editing < editor.rules.size) {
+                MediumTonalButton({ onIntent(BookVoiceCastingIntent.DeleteRule) }, text = stringResource(R.string.delete))
+            }
+            MediumTonalButton({ onIntent(BookVoiceCastingIntent.ApplyRule) }, text = stringResource(R.string.apply))
+        }
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MediumTonalButton(
+            onClick = { onIntent(BookVoiceCastingIntent.ToggleJson) },
+            text = stringResource(if (editor.raw == null) R.string.voice_casting_rules_json else R.string.casting_book_rules),
+        )
+        if (editor.raw == null) {
+            MediumTonalButton(
+                onClick = { update(editor.copy(editing = editor.rules.size, draft = SpeakerMatchRule())) },
+                text = stringResource(R.string.add),
+                enabled = editor.rules.size < SpeakerMatchRules.MAX_RULES,
+            )
+        }
+    }
+    if (editor.raw != null) {
+        AppText(stringResource(R.string.voice_casting_rules_summary), style = LegadoTheme.typography.bodySmall)
+        AppText(stringResource(R.string.voice_casting_rules_example), style = LegadoTheme.typography.labelSmall)
+        AppTextField(
+            value = editor.raw,
+            onValueChange = { update(editor.copy(raw = it)) },
+            label = stringResource(R.string.voice_casting_rules_json),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 360.dp),
+        )
+    } else {
+        val matches = remember(editor.rules, editor.query) {
+            editor.rules.withIndex().filter { (_, rule) ->
+                rule.character.contains(editor.query, true) || rule.pattern.contains(editor.query, true)
+            }
+        }
+        AppTextField(
+            value = editor.query,
+            onValueChange = { update(editor.copy(query = it)) },
+            label = "${stringResource(R.string.search)} · ${matches.size}/${editor.rules.size}",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+            items(matches, key = { it.index }) { (index, rule) ->
+                val side = stringResource(if (rule.afterDialogue) R.string.casting_after else R.string.casting_before)
+                val disabled = if (rule.enabled) "" else " · " + stringResource(R.string.disabled)
+                MediumTonalButton(
+                    onClick = { update(editor.copy(editing = index, draft = rule)) },
+                    text = "${index + 1}. ${rule.character} · $side$disabled",
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 )
             }
         }
@@ -334,12 +415,24 @@ private fun VoiceCastingList(
                 )
             }
             item(key = "section", contentType = "section") {
-                AppText(
-                    text = stringResource(R.string.book_characters),
-                    style = LegadoTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                )
+                Column {
+                    val action = stringResource(if (state.charactersExpanded) R.string.collapse else R.string.expand)
+                    MediumTonalButton(
+                        onClick = { onIntent(BookVoiceCastingIntent.ToggleCharacters) },
+                        text = "${stringResource(R.string.book_characters)} (${characters.size}) · $action",
+                    )
+                    if (state.charactersExpanded && characters.isNotEmpty()) {
+                        AppTextField(
+                            value = state.characterQuery,
+                            onValueChange = { onIntent(BookVoiceCastingIntent.SearchCharacters(it)) },
+                            label = stringResource(R.string.casting_search),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
+            if (!state.charactersExpanded) return@LazyColumn
             if (characters.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
                     AppText(
@@ -351,7 +444,9 @@ private fun VoiceCastingList(
                 }
             } else {
                 items(
-                    items = ordered,
+                    items = ordered.filter {
+                        it.name.contains(state.characterQuery, true) || it.voiceName.contains(state.characterQuery, true)
+                    },
                     key = { "char:${it.subjectId}" },
                     contentType = { "casting" },
                 ) { item ->
@@ -385,7 +480,7 @@ private fun VoiceCastingList(
                                 editingId = null
                                 onIntent(BookVoiceCastingIntent.Refresh)
                             },
-                            dragModifier = Modifier
+                            dragModifier = if (state.characterQuery.isNotEmpty()) Modifier else Modifier
                                 .reorderAccessibility(
                                     index = index,
                                     itemCount = ordered.size,
@@ -656,6 +751,7 @@ private fun VoiceCastingCard(
         if (editing) {
             if (isCharacter) {
                 CastRoleEditorPanel(
+                    voices = voices,
                     bookUrl = bookUrl,
                     item = item,
                     onSaved = onChanged,

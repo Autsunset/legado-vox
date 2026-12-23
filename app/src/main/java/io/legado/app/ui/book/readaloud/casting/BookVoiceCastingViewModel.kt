@@ -11,6 +11,9 @@ import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.VoicePoolStore
+import io.legado.app.help.readaloud.resolve.SpeakerMatchRules
+import io.legado.app.help.readaloud.resolve.speakerRulesFor
+import io.legado.app.help.readaloud.resolve.withSpeakerRules
 import io.legado.app.ui.book.knowledge.deleteCharacterAvatar
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
@@ -58,9 +61,17 @@ class BookVoiceCastingViewModel(
 
     fun onIntent(intent: BookVoiceCastingIntent) {
         when (intent) {
-            BookVoiceCastingIntent.OpenRules -> _uiState.update { it.copy(rulesEditor = settingsGateway.currentSettings.speakerMatchRulesJson, rulesError = "") }
+            is BookVoiceCastingIntent.SearchCharacters -> _uiState.update { it.copy(characterQuery = intent.query) }
+            BookVoiceCastingIntent.ToggleCharacters -> _uiState.update { it.copy(charactersExpanded = !it.charactersExpanded) }
+            BookVoiceCastingIntent.OpenRules -> openRules(settingsGateway.currentSettings.speakerRulesFor(bookUrl))
+            BookVoiceCastingIntent.ToggleJson -> editRules { editor ->
+                if (editor.raw == null) editor.copy(raw = SpeakerMatchRules.serialize(editor.rules))
+                else RulesEditorUi(SpeakerMatchRules.parse(editor.raw).toImmutableList())
+            }
+            BookVoiceCastingIntent.ApplyRule -> applyRule(delete = false)
+            BookVoiceCastingIntent.DeleteRule -> applyRule(delete = true)
             BookVoiceCastingIntent.DismissRules -> _uiState.update { it.copy(rulesEditor = null) }
-            is BookVoiceCastingIntent.EditRules -> _uiState.update { it.copy(rulesEditor = intent.json, rulesError = "") }
+            is BookVoiceCastingIntent.EditRuleList -> _uiState.update { it.copy(rulesEditor = intent.editor, rulesError = "") }
             BookVoiceCastingIntent.SaveRules -> saveRules()
             BookVoiceCastingIntent.ImportRules -> _effects.tryEmit(BookVoiceCastingEffect.OpenRulesImportPicker)
             BookVoiceCastingIntent.ExportRules -> _effects.tryEmit(BookVoiceCastingEffect.OpenRulesExportPicker)
@@ -73,14 +84,46 @@ class BookVoiceCastingViewModel(
         }
     }
 
-    private fun saveRules() = viewModelScope.launch {
+    private fun openRules(json: String) {
+        val editor = runCatching { RulesEditorUi(SpeakerMatchRules.parse(json).toImmutableList()) }
+            .getOrElse { RulesEditorUi(raw = json) }
+        _uiState.update { it.copy(rulesEditor = editor, rulesError = "") }
+    }
+
+    private fun editRules(transform: (RulesEditorUi) -> RulesEditorUi) {
+        val editor = _uiState.value.rulesEditor ?: return
         try {
-            val rules = withContext(Dispatchers.Default) {
-                io.legado.app.help.readaloud.resolve.SpeakerMatchRules.parse(_uiState.value.rulesEditor ?: return@withContext emptyList())
+            val next = transform(editor)
+            _uiState.update { it.copy(rulesEditor = next, rulesError = "") }
+        } catch (e: Exception) {
+            _uiState.update { it.copy(rulesError = e.message ?: "规则无效") }
+        }
+    }
+
+    private fun applyRule(delete: Boolean) = editRules { editor ->
+        val index = editor.editing ?: return@editRules editor
+        val rules = editor.rules.toMutableList()
+        if (delete) {
+            rules.removeAt(index)
+        } else {
+            val rule = editor.draft.copy(character = editor.draft.character.trim())
+            rule.regex()
+            if (index == rules.size) rules.add(rule) else rules[index] = rule
+        }
+        editor.copy(rules = rules.toImmutableList(), editing = null)
+    }
+
+    private fun saveRules() = viewModelScope.launch {
+        val editor = _uiState.value.rulesEditor ?: return@launch
+        try {
+            val json = withContext(Dispatchers.Default) {
+                SpeakerMatchRules.serialize(editor.raw?.let(SpeakerMatchRules::parse) ?: editor.rules)
             }
-            val json = io.legado.app.help.readaloud.resolve.SpeakerMatchRules.serialize(rules)
-            settingsGateway.update { it.copy(speakerMatchRulesJson = json) }
-            _uiState.update { it.copy(rulesEditor = null, rulesError = "") }
+            if (_uiState.value.rulesEditor !== editor) return@launch
+            settingsGateway.update { it.withSpeakerRules(bookUrl, json) }
+            _uiState.update {
+                if (it.rulesEditor === editor) it.copy(rulesEditor = null, rulesError = "") else it
+            }
             _effects.tryEmit(BookVoiceCastingEffect.ShowToast("规则已保存，重新开始听书后生效"))
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { _uiState.update { it.copy(rulesError = e.message ?: "规则无效") } }
@@ -88,7 +131,8 @@ class BookVoiceCastingViewModel(
 
     private fun importRules(uri: android.net.Uri) = viewModelScope.launch {
         try {
-            val json = withContext(Dispatchers.IO) {
+            val editor = _uiState.value.rulesEditor ?: return@launch
+            val imported = withContext(Dispatchers.IO) {
                 val text = appCtx.contentResolver.openInputStream(uri)?.use { input ->
                     val bytes = java.io.ByteArrayOutputStream()
                     val block = ByteArray(8192)
@@ -100,17 +144,19 @@ class BookVoiceCastingViewModel(
                     require(bytes.size() <= 1_000_000) { "规则文件过大" }
                     bytes.toString("UTF-8")
                 } ?: error("无法读取文件")
-                io.legado.app.help.readaloud.resolve.SpeakerMatchRules.serialize(io.legado.app.help.readaloud.resolve.SpeakerMatchRules.parse(text))
+                RulesEditorUi(SpeakerMatchRules.parse(text).toImmutableList())
             }
             // Show imported rules for review; Save is the only operation that replaces preferences.
-            _uiState.update { it.copy(rulesEditor = json, rulesError = "") }
+            _uiState.update {
+                if (it.rulesEditor === editor) it.copy(rulesEditor = imported, rulesError = "") else it
+            }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { _effects.tryEmit(BookVoiceCastingEffect.ShowToast("导入失败：${e.message}")) }
     }
 
     private fun exportRules(uri: android.net.Uri) = viewModelScope.launch {
         try {
-            val json = settingsGateway.currentSettings.speakerMatchRulesJson
+            val json = settingsGateway.currentSettings.speakerRulesFor(bookUrl)
             withContext(Dispatchers.IO) {
                 appCtx.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) } ?: error("无法写入文件")
             }
@@ -180,20 +226,23 @@ class BookVoiceCastingViewModel(
         )
         val items = (specialItems + characterItems).map { item ->
             val binding = bindingsBySubject[item.subjectType to item.subjectId]
-            val voice = binding?.voiceId?.let(voicesById::get)
+            val voiceId = castRows[item.subjectId]?.voiceId?.ifBlank { null } ?: binding?.voiceId
+            val voice = voicesById[voiceId]
             item.copy(
-                hasBinding = binding != null,
-                voiceId = binding?.voiceId.orEmpty(),
+                hasBinding = !voiceId.isNullOrBlank(),
+                voiceId = voiceId.orEmpty(),
                 voiceName = voice?.displayName.orEmpty(),
                 voiceAvailable = voice?.let { it.available && it.enabled } == true,
             )
         }
+        val usedVoices = items.mapTo(mutableSetOf()) { it.voiceId }
         val voiceOptions = voices.map { voice ->
             VoiceOptionUi(
                 id = voice.id,
                 name = voice.displayName,
                 engineType = voice.engineType,
                 engineName = engineNames[voice.id] ?: voice.engineId,
+                usedInBook = voice.id in usedVoices,
                 selectable = voice.available && voice.enabled,
             )
         }.sortedWith(

@@ -114,6 +114,7 @@ data class ReadAloudSettings(
     val audioPreDownloadNum: Int = 10,
     val ttsPreSynthesisConcurrency: Int = 3,
     val speakerMatchRulesJson: String = "[]",
+    val bookSpeakerRulesJson: String = "{}",
     val ttsContextEnabled: Boolean = true,
     val ttsBufferPages: Int = 2,
     val ttsChunkChars: Int = 600,
