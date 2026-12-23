@@ -498,7 +498,8 @@ class ReadBookViewModel(
         host = object : ReadStyleDelegate.Host {
             override val uiState: ReadBookUiState get() = _uiState.value
 
-            override val isNightTheme: Boolean get() = isNightTheme()
+            override val isNightTheme: Boolean
+                get() = appUiConfigurationGateway.currentConfiguration.isDarkTheme
 
             override fun updateState(transform: (ReadBookUiState) -> ReadBookUiState) {
                 _uiState.update(transform)
@@ -620,9 +621,6 @@ class ReadBookViewModel(
     private var deferredReaderFeaturesStarted = false
 
     val isInitFinish: Boolean get() = _uiState.value.isInitFinish
-
-    private fun isNightTheme(): Boolean =
-        appUiConfigurationGateway.currentConfiguration.isDarkTheme
 
     fun setAutoPage(active: Boolean) {
         _uiState.update { it.copy(isAutoPage = active) }
