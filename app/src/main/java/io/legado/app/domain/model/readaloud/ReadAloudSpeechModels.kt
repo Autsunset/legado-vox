@@ -79,6 +79,8 @@ data class BookVoiceBinding(
         const val SUBJECT_MALE_SUPPORTING = "male_supporting"
         const val SUBJECT_FEMALE_SUPPORTING = "female_supporting"
         const val SUBJECT_UNKNOWN = "unknown"
+        const val SUBJECT_CROWD = "crowd"
+        const val SUBJECT_THOUGHT = "thought"
 
         const val SOURCE_USER = "user"
         const val SOURCE_AUTO = "auto"
@@ -206,6 +208,7 @@ enum class SpeechRoleType(val storageValue: String) {
     Narrator("narrator"),
     Character("character"),
     Thought("thought"),
+    Crowd("crowd"),
     Unknown("unknown");
 
     companion object {

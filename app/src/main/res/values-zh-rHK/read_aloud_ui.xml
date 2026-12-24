@@ -32,4 +32,18 @@
     <string name="casting_used_voices">僅本書已用音色</string>
     <string name="casting_book_rules">本書規則</string>
     <string name="casting_search">搜尋角色或音色</string>
+    <string name="speaker_preview_run">試執行</string>
+    <string name="speaker_preview_sample">貼上含旁白的對白（最多 5000 字）</string>
+    <string name="speaker_preview_summary">已歸屬 %1$d/%2$d (%5$d%%) · 未識別 %3$d · 專屬音色 %4$d</string>
+    <string name="speaker_preview_hits">規則命中</string>
+    <string name="speaker_preview_unknown">未識別</string>
+    <string name="speaker_preview_cue">旁白線索</string>
+    <string name="speaker_preview_alternating">雙人輪替</string>
+    <string name="speaker_preview_continuation">續句</string>
+    <string name="speaker_preview_empty">未偵測到對白</string>
+    <string name="casting_unknown_dialogue">未識別對白</string>
+    <string name="casting_crowd">群聲</string>
+    <string name="casting_thought">心聲</string>
+    <string name="casting_fallback_default">不單獨指定，沿用下一個備用音色</string>
+    <string name="speaker_rule_exclude">排除正則表達式（選填）</string>
 </resources>

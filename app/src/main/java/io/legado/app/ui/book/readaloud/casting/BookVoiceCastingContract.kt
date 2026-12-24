@@ -26,6 +26,9 @@ data class RulesEditorUi(
     val raw: String? = null,
     val editing: Int? = null,
     val draft: SpeakerMatchRule = SpeakerMatchRule(),
+    val sample: String? = null,
+    val preview: String = "",
+    val previewRunning: Boolean = false,
 )
 
 @Stable
@@ -79,6 +82,8 @@ enum class CastingSubjectKind {
     UnknownMale,
     UnknownFemale,
     Unknown,
+    Crowd,
+    Thought,
     Character,
 }
 
@@ -87,6 +92,7 @@ sealed interface BookVoiceCastingIntent {
     data object ToggleCharacters : BookVoiceCastingIntent
     data class EditRuleList(val editor: RulesEditorUi) : BookVoiceCastingIntent
     data object ToggleJson : BookVoiceCastingIntent
+    data object PreviewRules : BookVoiceCastingIntent
     data object ApplyRule : BookVoiceCastingIntent
     data object DeleteRule : BookVoiceCastingIntent
     data object OpenRules : BookVoiceCastingIntent
@@ -98,8 +104,8 @@ sealed interface BookVoiceCastingIntent {
     data class ExportRulesFile(val uri: android.net.Uri) : BookVoiceCastingIntent
     data object Refresh : BookVoiceCastingIntent
 
-    /** 旁白行展开编辑后保存的音色；空串 = 取消绑定，回到朗读引擎自己的默认发音人。 */
-    data class SetNarratorVoice(val voiceId: String) : BookVoiceCastingIntent
+    /** 空音色清除当前书籍的单项绑定。 */
+    data class SetSpecialVoice(val subject: String, val voiceId: String) : BookVoiceCastingIntent
 
     /** 人物拖动排序：松手时把当前显示顺序（角色 id）整表写回。 */
     data class SaveCharacterOrder(val characterIds: List<String>) : BookVoiceCastingIntent

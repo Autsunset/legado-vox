@@ -9,9 +9,16 @@ import io.legado.app.domain.gateway.ReadAloudVoiceGateway
 import io.legado.app.domain.gateway.ReadStyleGateway
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
+import io.legado.app.domain.usecase.BuildSpeechPlanUseCase
+import io.legado.app.domain.usecase.toPerformanceProfile
+import io.legado.app.domain.usecase.toSpeakerCharacter
 import io.legado.app.help.readaloud.cast.BookCastStore
 import io.legado.app.help.readaloud.cast.VoicePoolStore
+import io.legado.app.help.readaloud.resolve.DialogueKind
+import io.legado.app.help.readaloud.resolve.LocalCharacterSpeakerResolver
 import io.legado.app.help.readaloud.resolve.SpeakerMatchRules
+import io.legado.app.help.readaloud.resolve.SpeakerPreview
 import io.legado.app.help.readaloud.resolve.speakerRulesFor
 import io.legado.app.help.readaloud.resolve.withSpeakerRules
 import io.legado.app.ui.book.knowledge.deleteCharacterAvatar
@@ -68,6 +75,7 @@ class BookVoiceCastingViewModel(
                 if (editor.raw == null) editor.copy(raw = SpeakerMatchRules.serialize(editor.rules))
                 else RulesEditorUi(SpeakerMatchRules.parse(editor.raw).toImmutableList())
             }
+            BookVoiceCastingIntent.PreviewRules -> previewRules()
             BookVoiceCastingIntent.ApplyRule -> applyRule(delete = false)
             BookVoiceCastingIntent.DeleteRule -> applyRule(delete = true)
             BookVoiceCastingIntent.DismissRules -> _uiState.update { it.copy(rulesEditor = null) }
@@ -78,7 +86,7 @@ class BookVoiceCastingViewModel(
             is BookVoiceCastingIntent.ImportRulesFile -> importRules(intent.uri)
             is BookVoiceCastingIntent.ExportRulesFile -> exportRules(intent.uri)
             BookVoiceCastingIntent.Refresh -> load()
-            is BookVoiceCastingIntent.SetNarratorVoice -> setNarratorVoice(intent.voiceId)
+            is BookVoiceCastingIntent.SetSpecialVoice -> setSpecialVoice(intent.subject, intent.voiceId)
             is BookVoiceCastingIntent.SaveCharacterOrder -> saveCharacterOrder(intent.characterIds)
             is BookVoiceCastingIntent.SetAvatar -> setAvatar(intent.characterId, intent.avatarUri)
         }
@@ -111,6 +119,79 @@ class BookVoiceCastingViewModel(
             if (index == rules.size) rules.add(rule) else rules[index] = rule
         }
         editor.copy(rules = rules.toImmutableList(), editing = null)
+    }
+
+    private fun previewRules() = viewModelScope.launch {
+        val state = _uiState.value
+        val editor = state.rulesEditor ?: return@launch
+        val text = editor.sample ?: return@launch
+        if (editor.previewRunning || text.isBlank()) return@launch
+        val running = editor.copy(previewRunning = true, preview = "")
+        _uiState.update { it.copy(rulesEditor = running, rulesError = "") }
+        val cast = profiles
+        val currentVoices = voices
+        val currentBindings = bindings
+        try {
+            val report = withContext(Dispatchers.Default) {
+                val rules = editor.raw?.let(SpeakerMatchRules::parse) ?: editor.rules
+                val characters = cast.map { it.toSpeakerCharacter() }
+                val book = BuildSpeechPlanUseCase.BookVoices(
+                    currentVoices.filter { it.available && it.enabled && !it.excluded }.associateBy { it.id },
+                    currentBindings.associateBy { it.subjectType to it.subjectId },
+                )
+                val voiced = characters.filter { book.voice(BookVoiceBinding.SUBJECT_CHARACTER, it.id) != null }
+                    .mapTo(mutableSetOf()) { it.id }
+                LocalCharacterSpeakerResolver.preview(text, characters, rules, voiced).display(
+                    characters.associate { it.id to it.name }, cast.associate { it.id to it.toPerformanceProfile() }, book,
+                )
+            }
+            _uiState.update {
+                if (it.rulesEditor === running) it.copy(rulesEditor = editor.copy(preview = report)) else it
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.update {
+                if (it.rulesEditor === running) it.copy(rulesEditor = editor, rulesError = e.message.orEmpty()) else it
+            }
+        }
+    }
+
+    private fun SpeakerPreview.display(
+        names: Map<String, String>,
+        performances: Map<String, CharacterPerformanceProfile>,
+        book: BuildSpeechPlanUseCase.BookVoices,
+    ): String = buildString {
+        if (rows.isEmpty()) return appCtx.getString(R.string.speaker_preview_empty)
+        appendLine(appCtx.getString(R.string.speaker_preview_summary, assigned, rows.size, rows.size - assigned, voiced, coverage))
+        if (ruleHits.isNotEmpty()) {
+            appendLine(appCtx.getString(R.string.speaker_preview_hits))
+            appendLine(ruleHits.entries.joinToString("  ") { (i, count) -> "#${i + 1} × $count" })
+        }
+        for ((turn, match) in rows) {
+            appendLine()
+            appendLine(turn.text)
+            append(names[match.speaker] ?: appCtx.getString(R.string.speaker_preview_unknown))
+            when (match.kind) {
+                DialogueKind.Crowd -> append(" · " + appCtx.getString(R.string.casting_crowd))
+                DialogueKind.Thought -> append(" · " + appCtx.getString(R.string.casting_thought))
+                DialogueKind.Ordinary -> Unit
+            }
+            val voice = book.dialogueSelection(
+                LocalCharacterSpeakerResolver.roleOf(match.kind), match.speaker, performances[match.speaker],
+            ).voice
+            if (voice != null) append(" → " + voice.displayName)
+            val source = when {
+                match.ruleIndex != null -> "#${match.ruleIndex + 1}"
+                match.inferred -> appCtx.getString(R.string.speaker_preview_alternating)
+                match.continuation -> appCtx.getString(R.string.speaker_preview_continuation)
+                match.speaker != null -> appCtx.getString(R.string.speaker_preview_cue)
+                else -> ""
+            }
+            if (source.isNotEmpty()) append(" · $source")
+            if (match.evidence.isNotBlank()) append(" · ${match.evidence}")
+            appendLine()
+        }
     }
 
     private fun saveRules() = viewModelScope.launch {
@@ -209,9 +290,11 @@ class BookVoiceCastingViewModel(
     private fun publishState() {
         val voicesById = voices.associateBy(ReadAloudVoice::id)
         val bindingsBySubject = bindings.associateBy { it.subjectType to it.subjectId }
-        // 只列旁白：不列「未知男/未知女/未知」三条兜底行——旁白这里只需要选一个音色
         val specialItems = listOf(
             specialItem(BookVoiceBinding.SUBJECT_NARRATOR, CastingSubjectKind.Narrator),
+            specialItem(BookVoiceBinding.SUBJECT_UNKNOWN, CastingSubjectKind.Unknown),
+            specialItem(BookVoiceBinding.SUBJECT_CROWD, CastingSubjectKind.Crowd),
+            specialItem(BookVoiceBinding.SUBJECT_THOUGHT, CastingSubjectKind.Thought),
         )
         val characterItems = (
             profiles.map { profile -> castingItem(profile, castRows[profile.id]) } +
@@ -226,13 +309,15 @@ class BookVoiceCastingViewModel(
         )
         val items = (specialItems + characterItems).map { item ->
             val binding = bindingsBySubject[item.subjectType to item.subjectId]
-            val voiceId = castRows[item.subjectId]?.voiceId?.ifBlank { null } ?: binding?.voiceId
+            val voiceId = if (item.kind == CastingSubjectKind.Character) {
+                castRows[item.subjectId]?.voiceId?.ifBlank { null } ?: binding?.voiceId
+            } else binding?.voiceId
             val voice = voicesById[voiceId]
             item.copy(
                 hasBinding = !voiceId.isNullOrBlank(),
                 voiceId = voiceId.orEmpty(),
                 voiceName = voice?.displayName.orEmpty(),
-                voiceAvailable = voice?.let { it.available && it.enabled } == true,
+                voiceAvailable = voice?.let { it.available && it.enabled && !it.excluded } == true,
             )
         }
         val usedVoices = items.mapTo(mutableSetOf()) { it.voiceId }
@@ -243,7 +328,7 @@ class BookVoiceCastingViewModel(
                 engineType = voice.engineType,
                 engineName = engineNames[voice.id] ?: voice.engineId,
                 usedInBook = voice.id in usedVoices,
-                selectable = voice.available && voice.enabled,
+                selectable = voice.available && voice.enabled && !voice.excluded,
             )
         }.sortedWith(
             compareByDescending<VoiceOptionUi> { it.selectable }
@@ -298,12 +383,7 @@ class BookVoiceCastingViewModel(
         )
     }
 
-    /**
-     * 旁白的音色绑定。旁白不是角色，没有名字/声音池/变声器可存，只有这一条绑定：
-     * 空 voiceId 就是删掉绑定，朗读侧回落到朗读引擎自己的默认发音人。
-     */
-    private fun setNarratorVoice(voiceId: String) {
-        val subject = BookVoiceBinding.SUBJECT_NARRATOR
+    private fun setSpecialVoice(subject: String, voiceId: String) {
         val binding = bindings.firstOrNull {
             it.subjectType == subject && it.subjectId == subject
         }
@@ -320,7 +400,7 @@ class BookVoiceCastingViewModel(
             }
             return
         }
-        val voice = voices.firstOrNull { it.id == voiceId && it.available && it.enabled } ?: return
+        val voice = voices.firstOrNull { it.id == voiceId && it.available && it.enabled && !it.excluded } ?: return
         viewModelScope.launch {
             try {
                 voiceGateway.upsertBinding(

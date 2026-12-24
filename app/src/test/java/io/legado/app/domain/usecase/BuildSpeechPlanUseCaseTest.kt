@@ -15,6 +15,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuildSpeechPlanUseCaseTest {
+    @Test fun bookFallbacksRespectDedicatedVoicesAndDisabledMultiSpeaker() = runBlocking {
+        val subjects = listOf(BookVoiceBinding.SUBJECT_CROWD, BookVoiceBinding.SUBJECT_THOUGHT,
+            BookVoiceBinding.SUBJECT_UNKNOWN, BookVoiceBinding.SUBJECT_NARRATOR)
+        val voices = subjects.map { voice(it) } + voice("named")
+        val bindings = subjects.map { binding(it, it, it) } +
+            binding(BookVoiceBinding.SUBJECT_CHARACTER, "id", "named")
+        val build = BuildSpeechPlanUseCase(FakeVoiceGateway(voices, bindings))
+        val segments = listOf(
+            segment(SpeechRoleType.Crowd, null), segment(SpeechRoleType.Thought, null),
+            segment(SpeechRoleType.Character, null), segment(SpeechRoleType.Narrator, null),
+            segment(SpeechRoleType.Thought, "id")
+        )
+        val plan = build("book", segments)
+        assertEquals(subjects + "named", plan.map { it.voice?.id })
+        assertEquals(listOf("thought", "unknown", "narrator"), plan.last().fallbackVoices.map { it.id })
+        assertTrue(build("book", segments, useMultiSpeaker = false).all { it.voice == null })
+        val unavailable = BuildSpeechPlanUseCase(FakeVoiceGateway(voices.drop(2), bindings))
+        assertEquals("unknown", unavailable("book", segments).first().voice?.id)
+    }
+
 
     @Test
     fun `uses character voice and deterministic fallbacks`() = runBlocking {

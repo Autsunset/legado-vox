@@ -16,7 +16,7 @@ import io.legado.app.domain.model.readaloud.SpeechSegmentDraft
  */
 object RuleBasedSpeechSegmenter {
 
-    const val VERSION = "rule-segmenter-v3-content-split"
+    const val VERSION = "rule-segmenter-v4-dialogue-turns"
 
     private val quotePairs = mapOf(
         '“' to '”',
@@ -134,8 +134,9 @@ object RuleBasedSpeechSegmenter {
         if (colon != null) {
             val cue = text.substring(start, colon).trimEnd()
             if (cue.length in 1..24 && speechCueRegex.containsMatchIn(cue)) {
-                output += paragraph.segment(start, colon + 1, SpeechRoleType.Narrator, 0.9f)
-                if (colon + 1 < end) {
+                val spokenStart = if (text.substring(colon + 1, end).isBlank()) end else colon + 1
+                output += paragraph.segment(start, spokenStart, SpeechRoleType.Narrator, 0.9f)
+                if (spokenStart < end) {
                     val emotion = SpeechEmotionDetector.detect(
                         text.substring(colon + 1, end),
                         cue,
@@ -160,6 +161,13 @@ object RuleBasedSpeechSegmenter {
         val speechCue = contextBefore.trimEnd { it.isWhitespace() || it in "，,：:" }
         if (speechCueRegex.containsMatchIn(speechCue)) return SpeechRoleType.Character
         if (closeIndex < 0) return SpeechRoleType.Character
+        val following = text.substring(closeIndex + 1, minOf(text.length, closeIndex + 33))
+        if (contextBefore.isBlank() && text.length == closeIndex + 1) return SpeechRoleType.Character
+        val postCue = following.takeWhile { it !in sentencePunctuation && it !in quotePairs }
+        if (speechCueRegex.containsMatchIn(postCue.trim())) return SpeechRoleType.Character
+        if (text.getOrNull(closeIndex + 1) in quotePairs || text.getOrNull(openIndex - 1) in quotePairs.values) {
+            return SpeechRoleType.Character
+        }
         val inner = text.substring(openIndex + 1, closeIndex).trim()
         return if (inner.length >= 6 || inner.any(sentencePunctuation::contains)) {
             SpeechRoleType.Character
@@ -210,6 +218,7 @@ object RuleBasedSpeechSegmenter {
                 previous != null &&
                 previous.paragraphIndex == segment.paragraphIndex &&
                 previous.end == segment.start &&
+                segment.roleType == SpeechRoleType.Narrator &&
                 previous.roleType == segment.roleType &&
                 previous.source == segment.source &&
                 previous.emotion == segment.emotion

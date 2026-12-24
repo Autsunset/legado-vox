@@ -15,7 +15,7 @@ import io.legado.app.ui.config.readConfig.ReadConfig
 import org.koin.core.context.GlobalContext
 
 /**
- * 多角色朗读的分配覆盖层：已分配的引号段用那个角色的音色读，其余一律旁白。
+ * 多角色朗读的分配覆盖层：分配标记优先，未标记的片段沿用原播放计划。
  *
  * 归属权威是分配表（`chapter_role_assignments`）注入正文的标记，不是官方规则/AI 分析的结果——
  * 分配表能改到句，朗读就得跟到句。官方链路负责切分，这里只把「谁念哪一段」换成用户的分配。
@@ -23,7 +23,7 @@ import org.koin.core.context.GlobalContext
  *
  * 开关口径：「多角色朗读」决定我们这套分配发不发生效；「多角色分配」决定正文里有没有标记与胶囊。
  * 标记的唯一来源是「多角色分配」注入正文的那份文本，本层只读它、绝不自己补标记——
- * 关掉分配就是没有分配信息可读，整章旁白（引擎侧若认这套标记则另说）。
+ * 没有分配标记时沿用本地规则和人物配音。
  */
 object CastSpeechOverlay {
 
@@ -72,7 +72,7 @@ object CastSpeechOverlay {
             val (kept, dropped) = dropSilentUnits(plan)
             AppLog.put(
                 "多角色朗读: 第${chapterIndex + 1}章正文里没有角色标记（未开「多角色分配」或本章未分配），" +
-                        "整章按旁白读；丢掉 $dropped 个不发声单元"
+                        "沿用原播放计划；丢掉 $dropped 个不发声单元"
             )
             return kept
         }
@@ -137,12 +137,14 @@ object CastSpeechOverlay {
                     characterPerformance = item.characterPerformance,
                 )
 
+                span == null -> item.copy(segment = segment, voice = regexVoice ?: item.voice)
+
                 character == null -> item.copy(
                     segment = segment.copy(
                         roleType = SpeechRoleType.Narrator,
                         characterId = null,
                         characterName = "",
-                        voiceEffect = span?.effect.orEmpty(),
+                        voiceEffect = span.effect,
                     ),
                     voice = regexVoice ?: narrator,
                     fallbackVoices = emptyList(),

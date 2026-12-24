@@ -9,13 +9,16 @@ data class SpeakerMatchRule(
     val pattern: String = "",
     val afterDialogue: Boolean = false,
     val enabled: Boolean = true,
+    val notPattern: String? = null,
 ) {
-    @Transient private var compiled: Regex? = null
+    @Transient private var compiled: DialoguePattern? = null
 
-    fun regex(): Regex {
+    fun regex(): Regex = compiledPattern().regex
+
+    internal fun compiledPattern(): DialoguePattern {
         require(!character.isNullOrBlank()) { "请填写目标角色 character" }
         require(!pattern.isNullOrBlank() && pattern.length <= 512) { "正则 pattern 需为 1–512 字符" }
-        return compiled ?: Regex(pattern).also { compiled = it }
+        return compiled ?: DialoguePattern(pattern, notPattern).also { compiled = it }
     }
 }
 

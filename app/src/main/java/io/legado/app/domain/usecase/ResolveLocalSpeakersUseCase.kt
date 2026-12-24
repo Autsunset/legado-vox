@@ -29,33 +29,24 @@ class ResolveLocalSpeakersUseCase(
         analysisResult: ChapterSpeechAnalysisResult,
         paragraphs: List<CanonicalSpeechParagraph>,
         now: Long = System.currentTimeMillis(),
+        wholeUnitFallbacks: Set<SpeechRoleType>? = null,
     ): ChapterSpeechAnalysisResult {
         val profiles = withContext(Dispatchers.IO) {
             bookKnowledgeGateway.getCharacterProfiles(analysisResult.analysis.bookUrl, 500)
                 .filter { it.status == BookCharacterProfile.STATUS_ACTIVE }
         }
-        val characters = profiles.map { profile ->
-            SpeakerCharacter(
-                id = profile.id,
-                name = profile.name,
-                aliases = GSON.fromJsonArray<String>(profile.aliasesJson).getOrNull().orEmpty(),
-                role = profile.role,
-                voiceGender = profile.voiceGender,
-                voiceAgeBand = profile.voiceAgeBand,
-                updatedAt = profile.updatedAt,
-            )
-        }
-        val characterPerformances = profiles.map { profile ->
-            CharacterPerformanceProfile(
-                characterId = profile.id,
-                role = profile.role,
-                voiceGender = profile.voiceGender,
-                voiceAgeBand = profile.voiceAgeBand,
-                personality = profile.personality,
-                updatedAt = profile.updatedAt,
-            )
-        }
+        val characters = profiles.map { it.toSpeakerCharacter() }
+        val characterPerformances = profiles.map { it.toPerformanceProfile() }
         val rulesJson = settingsGateway.currentSettings.speakerRulesFor(analysisResult.analysis.bookUrl)
+        if (wholeUnitFallbacks != null) {
+            return analysisResult.copy(
+                segments = LocalCharacterSpeakerResolver.wholeUnits(
+                    paragraphs, analysisResult.segments, characters, SpeakerMatchRules.parseOrEmpty(rulesJson),
+                    wholeUnitFallbacks,
+                ),
+                characterPerformances = characterPerformances,
+            )
+        }
         val characterRevision = buildString {
             append(SpeechIdentity.rulesRevision(rulesJson))
             append(':')
@@ -111,3 +102,22 @@ class ResolveLocalSpeakersUseCase(
         get() = characterId == null &&
             (roleType == SpeechRoleType.Character || roleType == SpeechRoleType.Thought)
 }
+
+internal fun BookCharacterProfile.toSpeakerCharacter() = SpeakerCharacter(
+    id = id,
+    name = name,
+    aliases = GSON.fromJsonArray<String>(aliasesJson).getOrNull().orEmpty(),
+    role = role,
+    voiceGender = voiceGender,
+    voiceAgeBand = voiceAgeBand,
+    updatedAt = updatedAt,
+)
+
+internal fun BookCharacterProfile.toPerformanceProfile() = CharacterPerformanceProfile(
+    characterId = id,
+    role = role,
+    voiceGender = voiceGender,
+    voiceAgeBand = voiceAgeBand,
+    personality = personality,
+    updatedAt = updatedAt,
+)

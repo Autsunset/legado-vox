@@ -284,16 +284,9 @@ fun CastRoleEditorPanel(
     }
 }
 
-/**
- * 旁白行内编辑：只有一行「音色」。
- *
- * 旁白不是角色——没有名字、不进声音池、也没有角色级变声器那一列可写
- * （那些都存在 cast_characters 上，旁白在表里没有行）。所以这里只摆真正生效的
- * 那一件事：book_voice_bindings 里 (narrator, narrator) 的音色绑定。
- * 选「跟随朗读引擎」等于删掉这条绑定，朗读侧回落到引擎自己的默认发音人。
- */
+/** 旁白和兜底音色仅保存当前书籍的音色绑定。 */
 @Composable
-fun CastNarratorEditorPanel(
+fun CastSpecialVoiceEditorPanel(
     item: VoiceCastingItemUi,
     voices: List<VoiceOptionUi>,
     onSave: (String) -> Unit,
@@ -303,7 +296,10 @@ fun CastNarratorEditorPanel(
     var voiceId by remember(item.subjectId) { mutableStateOf(item.voiceId) }
     var voiceQuery by remember(item.subjectId) { mutableStateOf(item.voiceName) }
     var expandedRow by remember(item.subjectId) { mutableStateOf<String?>(null) }
-    val defaultLabel = stringResource(R.string.cast_narrator_voice_default)
+    val defaultLabel = stringResource(
+        if (item.kind == CastingSubjectKind.Narrator) R.string.cast_narrator_voice_default
+        else R.string.casting_fallback_default
+    )
     var usedOnly by remember(item.subjectId) { mutableStateOf(false) }
     val options = remember(voices, defaultLabel, usedOnly) {
         listOf(CastOption("", defaultLabel)) +

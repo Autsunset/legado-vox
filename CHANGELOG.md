@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- Resolve speakers from nearby narration across paragraphs, distinguish listeners from speakers and limit two-person alternation to two inferred turns.
+- Preview unsaved rules with attribution evidence, coverage and hit counts. Exchange optional `notPattern` exclusions with VoxEngine.
+- Choose per-book fallback voices for unidentified dialogue, crowds and inner thoughts. Apply local casting during whole-paragraph and whole-page playback while preserving manual assignments.
+
 ## 1.3.1
 
 - Fix manual update checks that could miss a result when a request completes quickly.

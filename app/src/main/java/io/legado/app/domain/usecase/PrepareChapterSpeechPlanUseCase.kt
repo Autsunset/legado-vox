@@ -52,7 +52,8 @@ class PrepareChapterSpeechPlanUseCase(
             resolverVersion = resolverVersion,
             policy = policy,
         )
-        val locallyResolved = resolveLocalSpeakers(
+        val wholeUnits = useMultiSpeaker && !policy.allowRoleSplits
+        val locallyResolved = if (wholeUnits) analysis else resolveLocalSpeakers(
             analysisResult = analysis,
             paragraphs = paragraphs,
         )
@@ -69,11 +70,15 @@ class PrepareChapterSpeechPlanUseCase(
                 )
             }.getOrDefault(locallyResolved)
         }
-        return buildSpeechPlan(
-            bookUrl = bookUrl,
-            segments = resolved.segments,
+        val book = buildSpeechPlan.voicesFor(bookUrl)
+        val playback = if (wholeUnits) {
+            resolveLocalSpeakers(resolved, paragraphs, wholeUnitFallbacks = book.fallbackRoles)
+        } else resolved
+        return buildSpeechPlan.build(
+            book = book,
+            segments = playback.segments,
             preferredDefaultVoiceId = preferredDefaultVoiceId,
-            characterPerformances = resolved.characterPerformances.associateBy { it.characterId },
+            characterPerformances = playback.characterPerformances.associateBy { it.characterId },
             useMultiSpeaker = useMultiSpeaker,
         )
     }

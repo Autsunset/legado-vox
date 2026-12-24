@@ -3,17 +3,33 @@ package io.legado.app.help.readaloud.resolve
 import io.legado.app.domain.model.readaloud.CanonicalSpeechParagraph
 import io.legado.app.domain.model.readaloud.ChapterSpeechSegment
 import io.legado.app.domain.model.readaloud.SpeakerCharacter
+import io.legado.app.domain.model.readaloud.SpeechIdentity
 import io.legado.app.domain.model.readaloud.SpeechResolutionSource
 import io.legado.app.domain.model.readaloud.SpeechRoleType
+import io.legado.app.help.readaloud.segment.RuleBasedSpeechSegmenter
 
 object LocalCharacterSpeakerResolver {
+    const val VERSION = "local-character-resolver-v4"
 
-    const val VERSION = "local-character-resolver-v2"
-
-    private const val CONTEXT_LENGTH = 64
-    private val speechVerb =
-        "(?:说道|说|问道|问|答道|答|喊道|喊|叫道|叫|喝道|笑道|低声道|沉声道|怒道|开口道)"
-    private val thoughtVerb = "(?:心想|心道|暗道|想道)"
+    private fun attribution(characters: List<SpeakerCharacter>, rules: List<SpeakerMatchRule>): DialogueAttribution {
+        val byName = characters.groupBy { it.name }
+        val aliases = linkedMapOf<String, MutableSet<String>>()
+        characters.forEach { character ->
+            (character.aliases + character.name).forEach { name ->
+                val alias = name.trim().trim('“', '”', '‘', '’', '"', '\'', '《', '》', '，', ',', '。', '：', ':')
+                    .filterNot(Char::isWhitespace)
+                if (alias.isNotEmpty()) aliases.getOrPut(alias) { mutableSetOf() }.add(character.id)
+            }
+        }
+        val active = rules.mapIndexedNotNull { index, rule ->
+            if (!rule.enabled) return@mapIndexedNotNull null
+            val owner = byName[rule.character]?.singleOrNull() ?: return@mapIndexedNotNull null
+            val pattern = runCatching { rule.compiledPattern() }.getOrNull() ?: return@mapIndexedNotNull null
+            DialogueRule(index, owner.id, pattern, rule.afterDialogue)
+        }
+        val unique = aliases.mapNotNull { (name, ids) -> ids.singleOrNull()?.let { name to it } }.toMap()
+        return DialogueAttribution(unique, active)
+    }
 
     fun resolve(
         paragraphs: List<CanonicalSpeechParagraph>,
@@ -21,99 +37,123 @@ object LocalCharacterSpeakerResolver {
         characters: List<SpeakerCharacter>,
         rules: List<SpeakerMatchRule> = emptyList(),
     ): List<ChapterSpeechSegment> {
-        if (segments.isEmpty() || characters.isEmpty()) return segments
-        val paragraphsByIndex = paragraphs.associateBy(CanonicalSpeechParagraph::index)
-        val aliases = buildAliasCandidates(characters)
-        if (aliases.isEmpty()) return segments
-
-        val candidates = characters.groupBy { it.name }
-        val activeRules = rules.filter { it.enabled }.mapNotNull { rule ->
-            val owner = candidates[rule.character]?.singleOrNull() ?: return@mapNotNull null
-            val regex = runCatching { rule.regex() }.getOrNull() ?: return@mapNotNull null
-            Triple(rule.afterDialogue, regex, owner)
+        if (segments.isEmpty()) return segments
+        val byId = characters.associateBy { it.id }
+        val positions = paragraphs.mapIndexed { i, p -> p.index to i }.toMap()
+        val indexes = mutableListOf<Int>()
+        val turns = segments.mapIndexedNotNull { i, segment ->
+            if (!segment.roleType.isDialogue()) return@mapIndexedNotNull null
+            val line = positions[segment.paragraphIndex] ?: return@mapIndexedNotNull null
+            if (segment.start !in 0 until segment.end || segment.end > paragraphs[line].text.length) {
+                return@mapIndexedNotNull null
+            }
+            indexes += i
+            DialogueTurn(
+                line, segment.start, segment.end, segment.text,
+                thought = segment.roleType == SpeechRoleType.Thought,
+                locked = segment.userLocked,
+                sceneStart = paragraphs.hasBlankLineBefore(line),
+            )
         }
-        return segments.map { segment ->
-            if (segment.userLocked || segment.roleType !in setOf(SpeechRoleType.Character, SpeechRoleType.Thought)) return@map segment
-            if (!segment.shouldResolve && activeRules.isEmpty()) return@map segment
-            val paragraph = paragraphsByIndex[segment.paragraphIndex] ?: return@map segment
-            val start = segment.start.coerceIn(0, paragraph.text.length)
-            val end = segment.end.coerceIn(start, paragraph.text.length)
-            val before = paragraph.text.substring(0, start).takeLast(CONTEXT_LENGTH)
-            val after = paragraph.text.substring(end).take(CONTEXT_LENGTH)
-            val ruleCharacter = activeRules.firstOrNull { (afterDialogue, regex, _) ->
-                regex.containsMatchIn(if (afterDialogue) after else before)
-            }?.third
-            if (ruleCharacter == null && !segment.shouldResolve) return@map segment
-            val character = ruleCharacter ?: aliases.asSequence()
-                .filter { candidate ->
-                    candidate.matchesBefore(before, segment.roleType) ||
-                        candidate.matchesAfter(after)
-                }
-                .map(AliasCandidate::character)
-                .distinctBy(SpeakerCharacter::id)
-                .take(2)
-                .singleOrNull() ?: return@map segment
-            segment.copy(
-                characterId = character.id,
-                characterName = character.name,
-                confidence = maxOf(segment.confidence, 0.94f),
-                source = SpeechResolutionSource.Local,
+        val resolved = segments.toMutableList()
+        attribution(characters, rules).resolve(paragraphs.map { it.text }, turns).forEachIndexed { i, decision ->
+            val segment = segments[indexes[i]]
+            if (segment.userLocked || segment.characterId != null && decision.ruleIndex == null) return@forEachIndexed
+            resolved[indexes[i]] = segment.withDecision(decision, byId)
+        }
+        return resolved
+    }
+
+    private fun SpeechRoleType.isDialogue() =
+        this == SpeechRoleType.Character || this == SpeechRoleType.Thought || this == SpeechRoleType.Crowd
+
+    internal fun roleOf(kind: DialogueKind) = when (kind) {
+        DialogueKind.Thought -> SpeechRoleType.Thought
+        DialogueKind.Crowd -> SpeechRoleType.Crowd
+        DialogueKind.Ordinary -> SpeechRoleType.Character
+    }
+
+    private fun ChapterSpeechSegment.withDecision(
+        decision: SpeakerDecision,
+        byId: Map<String, SpeakerCharacter>,
+    ): ChapterSpeechSegment {
+        val owner = byId[decision.speaker] ?: return copy(roleType = roleOf(decision.kind))
+        return copy(
+            roleType = roleOf(decision.kind),
+            characterId = owner.id,
+            characterName = owner.name,
+            confidence = if (decision.inferred) 0.70f else maxOf(confidence, 0.94f),
+            source = SpeechResolutionSource.Local,
+        )
+    }
+
+    private fun List<CanonicalSpeechParagraph>.hasBlankLineBefore(line: Int): Boolean {
+        val previous = getOrNull(line - 1) ?: return false
+        return this[line].chapterPosition > previous.chapterPosition + previous.text.length + 1
+    }
+
+    private fun turns(paragraphs: List<CanonicalSpeechParagraph>): List<DialogueTurn> {
+        val positions = paragraphs.mapIndexed { i, p -> p.index to i }.toMap()
+        return RuleBasedSpeechSegmenter.segment(paragraphs).mapNotNull { draft ->
+            if (!draft.roleType.isDialogue()) return@mapNotNull null
+            val line = positions.getValue(draft.paragraphIndex)
+            DialogueTurn(
+                line, draft.start, draft.end, draft.text,
+                thought = draft.roleType == SpeechRoleType.Thought,
+                sceneStart = paragraphs.hasBlankLineBefore(line),
             )
         }
     }
 
-    private val ChapterSpeechSegment.shouldResolve: Boolean
-        get() = !userLocked &&
-            characterId == null &&
-            (roleType == SpeechRoleType.Character || roleType == SpeechRoleType.Thought)
-
-    private fun buildAliasCandidates(characters: List<SpeakerCharacter>): List<AliasCandidate> {
-        val ownersByAlias = linkedMapOf<String, MutableList<SpeakerCharacter>>()
-        characters.forEach { character ->
-            (listOf(character.name) + character.aliases)
-                .map { it.normalizeAlias() }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .forEach { alias -> ownersByAlias.getOrPut(alias, ::mutableListOf) += character }
-        }
-        return ownersByAlias.mapNotNull { (alias, owners) ->
-            owners.distinctBy(SpeakerCharacter::id).singleOrNull()?.let { AliasCandidate(alias, it) }
-        }.sortedByDescending { it.alias.length }
+    internal fun preview(
+        text: String,
+        characters: List<SpeakerCharacter>,
+        rules: List<SpeakerMatchRule>,
+        voiced: Set<String>,
+    ): SpeakerPreview {
+        val lines = text.lines()
+        val turns = turns(lines.mapIndexed { i, line -> CanonicalSpeechParagraph(i, line, 0) })
+        val decisions = attribution(characters, rules).resolve(lines, turns)
+        return SpeakerPreview.summarize(turns.zip(decisions), rules.indices.filter { rules[it].enabled }, voiced)
     }
 
-    private fun String.normalizeAlias(): String = trim()
-        .trim('“', '”', '‘', '’', '"', '\'', '《', '》', '，', ',', '。', '：', ':')
-        .replace(Regex("\\s+"), "")
-
-    private data class AliasCandidate(
-        val alias: String,
-        val character: SpeakerCharacter,
-    ) {
-        private val escapedAlias = Regex.escape(alias)
-        private val beforeSpeechRegex = Regex(
-            "(?<![\\p{L}\\p{N}_])$escapedAlias\\s*(?:$speechVerb|$thoughtVerb)?\\s*[：:]\\s*$"
-        )
-        private val beforeVerbRegex = Regex(
-            "(?<![\\p{L}\\p{N}_])$escapedAlias\\s*(?:$speechVerb|$thoughtVerb)\\s*[，,\\s]*$"
-        )
-        private val afterRegex = Regex(
-            "^[，,。.!！?？\\s]*(?<![\\p{L}\\p{N}_])$escapedAlias\\s*(?:$speechVerb|$thoughtVerb)"
-        )
-
-        fun matchesBefore(context: String, roleType: SpeechRoleType): Boolean {
-            val regex = if (roleType == SpeechRoleType.Thought) {
-                Regex(
-                    "(?<![\\p{L}\\p{N}_])$escapedAlias\\s*$thoughtVerb\\s*[，,：:\\s]*$"
-                )
-            } else {
-                null
+    // Split whole units only for a named speaker or an available fallback voice.
+    // These transient slices must never replace the saved analysis or its user edits.
+    internal fun wholeUnits(
+        paragraphs: List<CanonicalSpeechParagraph>,
+        segments: List<ChapterSpeechSegment>,
+        characters: List<SpeakerCharacter>,
+        rules: List<SpeakerMatchRule>,
+        fallbackRoles: Set<SpeechRoleType> = emptySet(),
+    ): List<ChapterSpeechSegment> {
+        if (characters.isEmpty() && fallbackRoles.isEmpty()) return segments
+        val byId = characters.associateBy { it.id }
+        val turns = turns(paragraphs)
+        val decisions = attribution(characters, rules).resolve(paragraphs.map { it.text }, turns)
+        val matches = turns.indices.filter { decisions[it].speaker != null || roleOf(decisions[it].kind) in fallbackRoles }
+            .groupBy { paragraphs[turns[it].line].index }
+        return segments.flatMap { unit ->
+            val indexes = matches[unit.paragraphIndex]
+            if (indexes == null || unit.userLocked || unit.characterId != null ||
+                unit.roleType != SpeechRoleType.Narrator) return@flatMap listOf(unit)
+            fun slice(start: Int, end: Int) = unit.copy(
+                id = SpeechIdentity.segmentId(unit.analysisId, unit.paragraphIndex, start, end),
+                start = start,
+                end = end,
+                chapterPosition = unit.chapterPosition + start - unit.start,
+                text = unit.text.substring(start - unit.start, end - unit.start),
+            )
+            buildList {
+                var cursor = unit.start
+                for (i in indexes) {
+                    val turn = turns[i]
+                    if (turn.start < cursor || turn.end > unit.end) continue
+                    if (cursor < turn.start) add(slice(cursor, turn.start))
+                    add(slice(turn.start, turn.end).withDecision(decisions[i], byId))
+                    cursor = turn.end
+                }
+                if (cursor < unit.end) add(slice(cursor, unit.end))
             }
-            return regex?.containsMatchIn(context) == true ||
-                beforeSpeechRegex.containsMatchIn(context) ||
-                beforeVerbRegex.containsMatchIn(context)
         }
-
-        fun matchesAfter(context: String): Boolean =
-            afterRegex.containsMatchIn(context)
     }
 }

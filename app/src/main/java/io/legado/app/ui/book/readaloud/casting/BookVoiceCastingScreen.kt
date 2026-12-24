@@ -182,7 +182,7 @@ fun BookVoiceCastingScreen(
         data = state.rulesEditor,
         onDismissRequest = { onIntent(BookVoiceCastingIntent.DismissRules) },
         title = stringResource(R.string.casting_book_rules),
-        endSheetAction = if (state.rulesEditor?.editing != null) null else SheetAction(
+        endSheetAction = if (state.rulesEditor?.editing != null || state.rulesEditor?.sample != null) null else SheetAction(
             onClick = { onIntent(BookVoiceCastingIntent.SaveRules) },
             icon = Icons.Default.Check,
             contentDescription = stringResource(R.string.save),
@@ -197,7 +197,7 @@ fun BookVoiceCastingScreen(
             if (state.rulesError.isNotBlank()) {
                 AppText(state.rulesError, color = LegadoTheme.colorScheme.error)
             }
-            if (editor.editing != null) return@Column
+            if (editor.editing != null || editor.sample != null) return@Column
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MediumTonalButton(
                     onClick = { onIntent(BookVoiceCastingIntent.ImportRules) },
@@ -217,6 +217,30 @@ fun BookVoiceCastingScreen(
 @Composable
 private fun RuleEditorContent(editor: RulesEditorUi, onIntent: (BookVoiceCastingIntent) -> Unit) {
     fun update(next: RulesEditorUi) = onIntent(BookVoiceCastingIntent.EditRuleList(next))
+    if (editor.sample != null) {
+        AppTextField(
+            value = editor.sample,
+            onValueChange = { update(editor.copy(sample = it.take(5000), preview = "")) },
+            enabled = !editor.previewRunning,
+            label = stringResource(R.string.speaker_preview_sample),
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 3,
+            maxLines = 7,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MediumTonalButton(
+                onClick = { update(editor.copy(sample = null, preview = "", previewRunning = false)) },
+                text = stringResource(R.string.casting_book_rules),
+            )
+            MediumTonalButton(
+                onClick = { onIntent(BookVoiceCastingIntent.PreviewRules) },
+                text = stringResource(if (editor.previewRunning) R.string.loading else R.string.speaker_preview_run),
+                enabled = !editor.previewRunning && editor.sample.isNotBlank(),
+            )
+        }
+        if (editor.preview.isNotBlank()) AppText(editor.preview)
+        return
+    }
     val draft = editor.draft
     if (editor.editing != null) {
         AppTextField(
@@ -230,6 +254,12 @@ private fun RuleEditorContent(editor: RulesEditorUi, onIntent: (BookVoiceCasting
             onValueChange = { update(editor.copy(draft = draft.copy(pattern = it))) },
             label = stringResource(R.string.regex),
             maxLines = 5,
+        )
+        AppTextField(
+            value = draft.notPattern.orEmpty(),
+            onValueChange = { update(editor.copy(draft = draft.copy(notPattern = it.ifEmpty { null }))) },
+            label = stringResource(R.string.speaker_rule_exclude),
+            maxLines = 3,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MediumTonalButton(
@@ -256,6 +286,10 @@ private fun RuleEditorContent(editor: RulesEditorUi, onIntent: (BookVoiceCasting
             onClick = { onIntent(BookVoiceCastingIntent.ToggleJson) },
             text = stringResource(if (editor.raw == null) R.string.voice_casting_rules_json else R.string.casting_book_rules),
         )
+        MediumTonalButton(
+            onClick = { update(editor.copy(sample = "")) },
+            text = stringResource(R.string.speaker_preview_run),
+        )
         if (editor.raw == null) {
             MediumTonalButton(
                 onClick = { update(editor.copy(editing = editor.rules.size, draft = SpeakerMatchRule())) },
@@ -276,7 +310,8 @@ private fun RuleEditorContent(editor: RulesEditorUi, onIntent: (BookVoiceCasting
     } else {
         val matches = remember(editor.rules, editor.query) {
             editor.rules.withIndex().filter { (_, rule) ->
-                rule.character.contains(editor.query, true) || rule.pattern.contains(editor.query, true)
+                rule.character.contains(editor.query, true) || rule.pattern.contains(editor.query, true) ||
+                    rule.notPattern.orEmpty().contains(editor.query, true)
             }
         }
         AppTextField(
@@ -758,11 +793,11 @@ private fun VoiceCastingCard(
                     onCancel = onToggleEdit,
                 )
             } else {
-                CastNarratorEditorPanel(
+                CastSpecialVoiceEditorPanel(
                     item = item,
                     voices = voices,
                     onSave = { voiceId ->
-                        onIntent(BookVoiceCastingIntent.SetNarratorVoice(voiceId))
+                        onIntent(BookVoiceCastingIntent.SetSpecialVoice(item.subjectType, voiceId))
                         onChanged()
                     },
                     onCancel = onToggleEdit,
@@ -791,6 +826,8 @@ private fun subjectTitle(kind: CastingSubjectKind, name: String): String = when 
     CastingSubjectKind.Narrator -> stringResource(R.string.voice_role_narrator)
     CastingSubjectKind.UnknownMale -> stringResource(R.string.voice_role_unknown_male)
     CastingSubjectKind.UnknownFemale -> stringResource(R.string.voice_role_unknown_female)
-    CastingSubjectKind.Unknown -> stringResource(R.string.voice_role_unknown)
+    CastingSubjectKind.Unknown -> stringResource(R.string.casting_unknown_dialogue)
+    CastingSubjectKind.Crowd -> stringResource(R.string.casting_crowd)
+    CastingSubjectKind.Thought -> stringResource(R.string.casting_thought)
     CastingSubjectKind.Character -> name
 }

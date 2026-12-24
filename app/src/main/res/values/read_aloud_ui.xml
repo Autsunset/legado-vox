@@ -17,4 +17,18 @@
     <string name="casting_used_voices">Used in this book</string>
     <string name="casting_book_rules">Rules for this book</string>
     <string name="casting_search">Search characters or voices</string>
+    <string name="speaker_preview_run">Try rules</string>
+    <string name="speaker_preview_sample">Paste dialogue with narration (up to 5,000 characters)</string>
+    <string name="speaker_preview_summary">Attributed %1$d/%2$d (%5$d%%) · Unidentified %3$d · Dedicated voice %4$d</string>
+    <string name="speaker_preview_hits">Rule hits</string>
+    <string name="speaker_preview_unknown">Unknown</string>
+    <string name="speaker_preview_cue">Narration</string>
+    <string name="speaker_preview_alternating">Turn inference</string>
+    <string name="speaker_preview_continuation">Continuation</string>
+    <string name="speaker_preview_empty">No dialogue detected</string>
+    <string name="casting_unknown_dialogue">Unidentified dialogue</string>
+    <string name="casting_crowd">Group voices</string>
+    <string name="casting_thought">Inner thoughts</string>
+    <string name="casting_fallback_default">Use the next available fallback</string>
+    <string name="speaker_rule_exclude">Exclude pattern (optional)</string>
 </resources>

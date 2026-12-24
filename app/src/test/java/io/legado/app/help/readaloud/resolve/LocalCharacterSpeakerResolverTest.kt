@@ -10,6 +10,144 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LocalCharacterSpeakerResolverTest {
+    private val cast = listOf("秦轩", "石毅", "吴行之", "陈离").map { character(it, it) }
+
+    private fun speakers(text: String): List<String?> {
+        var offset = 0
+        val paragraphs = text.lines().mapIndexed { i, line ->
+            CanonicalSpeechParagraph(i, line, offset).also { offset += line.length + 1 }
+        }.filter { it.text.isNotBlank() }
+        val segments = io.legado.app.help.readaloud.segment.RuleBasedSpeechSegmenter.segment(paragraphs)
+            .filter { it.roleType == SpeechRoleType.Character || it.roleType == SpeechRoleType.Thought }
+            .map { draft ->
+                dialogue(paragraphs.first { it.index == draft.paragraphIndex }, draft.text)
+                    .copy(start = draft.start, end = draft.end, roleType = draft.roleType)
+            }
+        return LocalCharacterSpeakerResolver.resolve(paragraphs, segments, cast).map { it.characterId }
+    }
+
+    @Test fun chapterAttribution() {
+        val cases = listOf(
+            "秦轩对众人说：“稍等！”" to listOf("秦轩"),
+            "大家看向秦轩，秦轩开口道：“出发！”" to listOf("秦轩"),
+            "众人齐声答道：“遵命！”" to listOf(null),
+            "“原来如此。”秦轩心中暗道。" to listOf("秦轩"),
+            "“别出声。”石毅在心里想道。" to listOf("石毅"),
+            "秦轩和石毅异口同声道：“好！”" to listOf(null),
+            "秦轩问道：“去哪？”石毅答道：“城里。”陈离问道：“几时？”“明早。”" to
+                listOf("秦轩", "石毅", "陈离", null),
+            "秦轩问道：“去哪？”\n石毅答道：“城里。”\n\n“何时？”" to listOf("秦轩", "石毅", null),
+            "秦轩说：“第一句。\n第二句。\n第三句。”" to listOf("秦轩", "秦轩", "秦轩"),
+            "秦轩说：“第一句。\n第二句。”" to listOf("秦轩", "秦轩"),
+            "秦轩说道：“我看见石毅。”\n“秦轩，你好。”" to listOf("秦轩", null),
+            "“走吧。”秦轩说道。石毅问道：“去哪？”" to listOf("秦轩", "石毅"),
+            "听到陈离的话语，秦轩苦笑：“走吧。”" to listOf("秦轩"),
+            "秦轩看着吴行之，吴行之说道：“走吧。”" to listOf("吴行之"),
+            "“好”石毅答道。" to listOf("石毅"),
+            "秦轩问道：“去哪？”\n石毅心想：“不好。”\n“真的吗？”" to listOf("秦轩", "石毅", null),
+            "秦轩对着吴行之问道：“到了吗？”" to listOf("秦轩"),
+            "对着吴行之问道：“到了吗？”" to listOf(null),
+            "听到陈离的话语，秦轩苦笑道：“走吧。”" to listOf("秦轩"),
+            "“秦轩，你来了！”“怎么了？”" to listOf(null, null),
+            "“走吧。”过了好一会儿，石毅才抬眸，缓缓开口道。" to listOf("石毅"),
+            "“走吧。”\n石毅低声道。" to listOf("石毅"),
+            "“走吧。”这时，秦轩的声音从房门响起。" to listOf("秦轩"),
+            "秦轩问道：  「走吗？」" to listOf("秦轩"),
+            "秦轩问道：\n「走吗？」" to listOf("秦轩"),
+            "秦轩问道：“去哪？”石毅答道：“城里。”『何时？』“明早。”" to
+                listOf("秦轩", "石毅", "秦轩", "石毅"),
+            "秦轩问道：“去哪？”\n石毅答道：“城里。”\n“何时？”\n“明早。”\n“还有谁？”" to
+                listOf("秦轩", "石毅", "秦轩", "石毅", null),
+            "秦轩问道：“去哪？”\n石毅答道：“城里。”\n***\n“何时？”" to listOf("秦轩", "石毅", null),
+            "秦轩说道：“走吧。”众人齐声喊道：“好！”" to listOf("秦轩", null),
+            "“冷吗？”\n秦轩答道：“还好。”" to listOf(null, "秦轩"),
+        )
+        cases.forEach { (text, expected) -> assertEquals(text, expected, speakers(text)) }
+    }
+
+    @Test fun exclusionsSurviveImportAndContinueToTheNextRule() {
+        val json = """{"matchRules":[{"character":"陈离","pattern":"陈离","notPattern":"听到陈离|对着陈离"},{"character":"秦轩","pattern":"秦轩"}]}"""
+        val rules = SpeakerMatchRules.parse(json)
+        assertEquals(rules, SpeakerMatchRules.parse(SpeakerMatchRules.serialize(rules)))
+        val report = LocalCharacterSpeakerResolver.preview(
+            "听到陈离的话，秦轩说：“好！”\n陈离点头：“走吧！”", cast, rules, emptySet()
+        )
+        assertEquals(listOf("秦轩", "陈离"), report.rows.map { it.second.speaker })
+        assertEquals(listOf(1, 0), report.rows.map { it.second.ruleIndex })
+        assertEquals(true, runCatching { SpeakerMatchRules.parse(json.replace("听到陈离|对着陈离", "[")) }.isFailure)
+    }
+
+    @Test fun specialVoicesWorkWithoutCharactersAndPreserveWholeUnitOffsets() {
+        val text = "众人齐声答道：“遵命！”他心想：“不妙。”“谁？”"
+        val p = CanonicalSpeechParagraph(4, text, 50)
+        val unit = dialogue(p, text).copy(roleType = SpeechRoleType.Narrator, chapterPosition = 50)
+        val roles = setOf(SpeechRoleType.Character, SpeechRoleType.Crowd, SpeechRoleType.Thought)
+        val result = LocalCharacterSpeakerResolver.wholeUnits(listOf(p), listOf(unit), emptyList(), emptyList(), roles)
+        assertEquals(text, result.joinToString("") { it.text })
+        assertEquals(listOf(SpeechRoleType.Crowd, SpeechRoleType.Thought, SpeechRoleType.Character),
+            result.filter { it.roleType != SpeechRoleType.Narrator }.map { it.roleType })
+        result.forEach { assertEquals(50 + it.start, it.chapterPosition) }
+        assertEquals(listOf(unit), LocalCharacterSpeakerResolver.wholeUnits(
+            listOf(p), listOf(unit), emptyList(), emptyList()
+        ))
+    }
+
+    @Test fun groupAndThoughtAreRecognizedFromFollowingNarration() {
+        val p = paragraph("“等等！”众人齐声喊道。“走错了。”他暗道。")
+        val turns = listOf(dialogue(p, "“等等！”"), dialogue(p, "“走错了。”"))
+        val result = LocalCharacterSpeakerResolver.resolve(listOf(p), turns, emptyList())
+        assertEquals(listOf(SpeechRoleType.Crowd, SpeechRoleType.Thought), result.map { it.roleType })
+        assertEquals(listOf(null, null), result.map { it.characterId })
+    }
+
+    @Test fun rulesCannotChangeLockedSpeakersOrUseDialogueAsNarration() {
+        val p = paragraph("秦轩说道：“石毅，你好！”“你好！”")
+        val locked = dialogue(p, "“石毅，你好！”").copy(userLocked = true, characterId = "陈离")
+        val second = dialogue(p, "“你好！”")
+        val rules = listOf(SpeakerMatchRule("吴行之", "秦轩|石毅"))
+        assertEquals(
+            listOf(locked, second),
+            LocalCharacterSpeakerResolver.resolve(listOf(p), listOf(locked, second), cast, rules)
+        )
+    }
+
+    @Test fun wholeParagraphSlicesKeepOffsetsAndManualAssignments() {
+        val text = "秦轩对吴行之问道：“往哪走？”天色渐暗。"
+        val p = CanonicalSpeechParagraph(7, text, 123)
+        val unit = dialogue(p, text).copy(roleType = SpeechRoleType.Narrator, chapterPosition = 123)
+        val result = LocalCharacterSpeakerResolver.wholeUnits(listOf(p), listOf(unit), cast, emptyList())
+        assertEquals(text, result.joinToString("") { it.text })
+        assertEquals(listOf(null, "秦轩", null), result.map { it.characterId })
+        result.forEach {
+            assertEquals(123 + it.start, it.chapterPosition)
+            assertEquals(text.substring(it.start, it.end), it.text)
+        }
+        val locked = unit.copy(userLocked = true, characterId = "吴行之")
+        assertEquals(listOf(locked), LocalCharacterSpeakerResolver.wholeUnits(
+            listOf(p), listOf(locked), cast, emptyList()
+        ))
+        assertEquals(listOf(unit), LocalCharacterSpeakerResolver.wholeUnits(
+            listOf(p), listOf(unit), listOf(character("吴行之", "吴行之")), emptyList()
+        ))
+    }
+
+    @Test fun previewUsesOrderedRulesAndExcludesQuotedNames() {
+        val rules = listOf(
+            SpeakerMatchRule("陈离", "石毅", enabled = false),
+            SpeakerMatchRule("秦轩", "石毅"),
+            SpeakerMatchRule("吴行之", "石毅"),
+            SpeakerMatchRule("陈离", "转身", afterDialogue = true),
+        )
+        val result = LocalCharacterSpeakerResolver.preview(
+            "石毅说道：“石毅来了。”\n“知道了。”\n他转身离开。", cast, rules, setOf("秦轩")
+        )
+        assertEquals(listOf("秦轩", "陈离"), result.rows.map { it.second.speaker })
+        assertEquals(mapOf(1 to 1, 2 to 0, 3 to 1), result.ruleHits)
+        assertEquals(listOf("石毅", "转身"), result.rows.map { it.second.evidence })
+        assertEquals(1, result.voiced)
+        assertEquals(2, result.assigned)
+    }
+
     @Test fun bookOverridesPreserveLegacyDefaultsAndExplicitEmptyLists() {
         val settings = io.legado.app.domain.model.settings.ReadAloudSettings(
             speakerMatchRulesJson = """[{"character":"张三","pattern":"小张"}]"""
@@ -38,7 +176,6 @@ class LocalCharacterSpeakerResolverTest {
             org.junit.Assert.assertTrue(runCatching { SpeakerMatchRules.parse(json) }.isFailure)
         }
     }
-
 
     @Test
     fun `resolves explicit speaker before quote`() {
