@@ -28,6 +28,7 @@ class LocalCharacterSpeakerResolverTest {
 
     @Test fun chapterAttribution() {
         val cases = listOf(
+            "秦轩说：“走吧！”石毅答道：“好。”“砰！”" to listOf("秦轩", "石毅", null),
             "秦轩对众人说：“稍等！”" to listOf("秦轩"),
             "大家看向秦轩，秦轩开口道：“出发！”" to listOf("秦轩"),
             "众人齐声答道：“遵命！”" to listOf(null),
@@ -63,6 +64,19 @@ class LocalCharacterSpeakerResolverTest {
             "“冷吗？”\n秦轩答道：“还好。”" to listOf(null, "秦轩"),
         )
         cases.forEach { (text, expected) -> assertEquals(text, expected, speakers(text)) }
+    }
+
+    @Test fun voiceCueNeedsUniqueMatchingGenderAndAge() {
+        val people = listOf(
+            character("石毅", "石毅").copy(voiceAgeBand = "男性老年"),
+            character("秦轩", "秦轩").copy(voiceGender = "male", voiceAgeBand = "young_adult"),
+        )
+        fun speaker(text: String, cast: List<SpeakerCharacter> = people) =
+            LocalCharacterSpeakerResolver.preview(text, cast, emptyList(), emptySet()).rows.single().second.speaker
+        assertEquals("石毅", speaker("苍老的男声响起：“走吧。”"))
+        assertEquals("秦轩", speaker("“等等。”年轻的男声响起。"))
+        assertNull(speaker("男声响起：“等等。”"))
+        assertNull(speaker("年轻的男声响起：“等等。”", people + people.last().copy(id = "第三人")))
     }
 
     @Test fun exclusionsSurviveImportAndContinueToTheNextRule() {

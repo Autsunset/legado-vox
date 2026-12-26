@@ -1,5 +1,7 @@
 package io.legado.app.help.readaloud.resolve
 
+import io.legado.app.domain.model.readaloud.SpeakerCharacter
+
 enum class DialogueKind { Ordinary, Crowd, Thought }
 
 internal data class DialogueTurn(
@@ -43,6 +45,7 @@ internal data class SpeakerDecision(
     val ruleIndex: Int? = null,
     val evidence: String = "",
     val inferred: Boolean = false,
+    val vocalCue: Boolean = false,
     val continuation: Boolean = false,
     val kind: DialogueKind = DialogueKind.Ordinary,
 )
@@ -51,7 +54,9 @@ internal data class SpeakerDecision(
 internal class DialogueAttribution(
     private val names: Map<String, String>,
     private val rules: List<DialogueRule>,
+    private val characters: List<SpeakerCharacter> = emptyList(),
 ) {
+    private val soundEffect = Regex("""^[“「『‘"]?(?:砰|啪|咚|轰|哐|咔嚓|哗啦|噗通|叮咚)+[！!。…—]*[”」』’"]?$""")
     private val speech = Regex(
         """(?:说[道着]?|问道?|答道?|喊道?|叫道?|骂道?|吼道?|喝道|笑道|怒道|道|开口|心想|想道|暗道|心道)[，,：:\s]*$"""
     )
@@ -122,11 +127,13 @@ internal class DialogueAttribution(
                 participants.clear()
             }
             val explicit = if (turn.locked) null else matchRule(preceding, following)
-            val named = if (turn.locked || explicit != null || kind == DialogueKind.Crowd) null
-                else matchSpeaker(prefix, suffix)
+            val sound = soundEffect.matches(turn.text)
+            val named = if (turn.locked || explicit != null || kind == DialogueKind.Crowd || sound) null
+                else matchSpeaker(prefix, suffix) ?: matchVocalCue(prefix, suffix, participants)
             val decision = when {
                 turn.locked -> SpeakerDecision()
                 explicit != null -> explicit
+                sound -> SpeakerDecision()
                 named != null -> named
                 continues -> SpeakerDecision(previousDecision?.speaker, continuation = true)
                 participants.size == 2 && older != null && older != last &&
@@ -157,6 +164,25 @@ internal class DialogueAttribution(
             return SpeakerDecision(rule.speaker, rule.index, hit)
         }
         return null
+    }
+
+    private fun matchVocalCue(prefix: String, suffix: String, participants: Set<String>): SpeakerDecision? {
+        val cue = listOf(prefix, suffix).singleOrNull { "男声" in it || "女声" in it } ?: return null
+        if (names.keys.any { it in cue } || ("男声" in cue && "女声" in cue)) return null
+        val male = "男声" in cue
+        val gender = if (male) "male" else "female"
+        // The age column also stores voice pool labels. Match only known default labels.
+        val (age, pool) = when {
+            "年迈" in cue || "苍老" in cue -> "elderly" to if (male) "男性老年" else "女性老年"
+            "青年" in cue || "年轻" in cue -> "young_adult" to if (male) "男青年" else "女青年"
+            "稚嫩" in cue -> "child" to if (male) "男童" else "女童"
+            else -> return null
+        }
+        val winner = characters.singleOrNull {
+            (participants.size < 2 || it.id in participants) &&
+                (it.voiceAgeBand == pool || (it.voiceGender == gender && it.voiceAgeBand == age))
+        } ?: return null
+        return SpeakerDecision(winner.id, evidence = cue, vocalCue = true)
     }
 
     private fun matchSpeaker(prefix: String, suffix: String): SpeakerDecision? {

@@ -9,7 +9,7 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.help.readaloud.segment.RuleBasedSpeechSegmenter
 
 object LocalCharacterSpeakerResolver {
-    const val VERSION = "local-character-resolver-v4"
+    const val VERSION = "local-character-resolver-v5"
 
     private fun attribution(characters: List<SpeakerCharacter>, rules: List<SpeakerMatchRule>): DialogueAttribution {
         val byName = characters.groupBy { it.name }
@@ -28,7 +28,7 @@ object LocalCharacterSpeakerResolver {
             DialogueRule(index, owner.id, pattern, rule.afterDialogue)
         }
         val unique = aliases.mapNotNull { (name, ids) -> ids.singleOrNull()?.let { name to it } }.toMap()
-        return DialogueAttribution(unique, active)
+        return DialogueAttribution(unique, active, characters)
     }
 
     fun resolve(
@@ -82,7 +82,7 @@ object LocalCharacterSpeakerResolver {
             roleType = roleOf(decision.kind),
             characterId = owner.id,
             characterName = owner.name,
-            confidence = if (decision.inferred) 0.70f else maxOf(confidence, 0.94f),
+            confidence = if (decision.inferred || decision.vocalCue) 0.70f else maxOf(confidence, 0.94f),
             source = SpeechResolutionSource.Local,
         )
     }
