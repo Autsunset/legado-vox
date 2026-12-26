@@ -9,6 +9,7 @@ import io.legado.app.domain.model.readaloud.CloudTtsVoiceDescriptor
 import io.legado.app.domain.model.readaloud.CloudTtsProviderType
 import io.legado.app.domain.model.readaloud.CharacterPerformanceProfile
 import io.legado.app.domain.model.readaloud.ReadAloudVoice
+import io.legado.app.domain.model.readaloud.MimoTtsCatalog
 import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.utils.GSON
 import java.io.File
@@ -76,7 +77,13 @@ class CloudTtsAudioSynthesizer internal constructor(
         val supportedStyles = runCatching {
             GSON.fromJson(voice.emotionCatalogJson, Array<String>::class.java).toSet()
         }.getOrDefault(emptySet())
-        val emotionControl = if (config.automaticEmotion != false) {
+        val clone = engine.isMimoClone()
+        val automaticEmotion = if (clone) {
+            config.automaticEmotion == true && config.style.isBlank()
+        } else {
+            config.automaticEmotion != false
+        }
+        val emotionControl = if (automaticEmotion) {
             CloudTtsEmotionMapper.map(engine.provider, styleOverride)
         } else {
             CloudTtsEmotionControl()
@@ -102,7 +109,7 @@ class CloudTtsAudioSynthesizer internal constructor(
             engine = engine,
             request = CloudTtsSynthesisRequest(
                 text = text,
-                context = context.takeIf { config.automaticEmotion != false }.orEmpty(),
+                context = context.takeIf { automaticEmotion && !clone }.orEmpty(),
                 voiceId = voice.speakerId,
                 locale = config.locale,
                 style = dialect ?: mappedStyle ?: config.style,
@@ -147,7 +154,11 @@ class CloudTtsAudioSynthesizer internal constructor(
 
     companion object {
         internal fun cacheKeySuffix(voice: ReadAloudVoice): String =
-            if (MimoTtsRequestFactory.dialectTag(voice.cloudConfig().style) == null) "" else ":mimo-dialect-v1"
+            when {
+                voice.speakerId.startsWith("data:audio/", ignoreCase = true) -> ":mimo-clone-v2"
+                MimoTtsRequestFactory.dialectTag(voice.cloudConfig().style) != null -> ":mimo-dialect-v1"
+                else -> ""
+            }
 
         private fun ReadAloudVoice.cloudConfig(): CloudTtsVoiceConfig = runCatching {
             GSON.fromJson(traitsJson, CloudTtsVoiceConfig::class.java)
@@ -175,3 +186,6 @@ class CloudTtsAudioSynthesizer internal constructor(
         }
     }
 }
+
+internal fun CloudTtsEngine.isMimoClone() =
+    provider == CloudTtsProviderType.Mimo && model.trim() == MimoTtsCatalog.MODEL_CLONE

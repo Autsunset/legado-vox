@@ -10,6 +10,17 @@ import org.junit.Test
 
 class MimoTtsRequestFactoryTest {
     @Test
+    fun `clone does not follow neighboring emotion cues`() {
+        for (context in listOf("她哭喊着。", "他怒吼着。")) {
+            val json = JsonParser.parseString(MimoTtsRequestFactory.build(
+                MimoTtsCatalog.MODEL_CLONE, "data:audio/wav;base64,YQ==", "等一下。", "",
+                "温柔地朗读", MimoTtsOptions(), context,
+            )).asJsonObject
+            assertEquals("温柔地朗读", json.getAsJsonArray("messages")[0].asJsonObject["content"].asString)
+        }
+    }
+
+    @Test
     fun `context prose and labels never enter messages for any model`() {
         for (model in listOf(MimoTtsCatalog.MODEL_PRESET, MimoTtsCatalog.MODEL_CLONE, MimoTtsCatalog.MODEL_DESIGN)) {
             val json = JsonParser.parseString(MimoTtsRequestFactory.build(

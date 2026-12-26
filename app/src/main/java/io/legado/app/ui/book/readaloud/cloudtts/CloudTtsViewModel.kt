@@ -41,6 +41,7 @@ import io.legado.app.help.readaloud.cast.VoicePoolStore
 import io.legado.app.help.readaloud.playback.BreezeCloudTtsOptions
 import io.legado.app.help.readaloud.playback.BreezeCustomVoiceEntry
 import io.legado.app.help.readaloud.playback.MimoTtsOptionsCodec
+import io.legado.app.help.readaloud.playback.isMimoClone
 import io.legado.app.help.readaloud.playback.CloudTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.HttpTtsAudioSynthesizer
 import io.legado.app.help.readaloud.playback.SystemTtsFileSynthesizer
@@ -355,6 +356,7 @@ class CloudTtsViewModel(
                 engineType = engine?.engineType.orEmpty(),
                 engineId = engine?.engineId.orEmpty(),
                 engineName = engine?.title.orEmpty(),
+                automaticEmotion = defaultAutomaticEmotion(engineType, engineId),
                 speed = if (engine?.engineType == ReadAloudVoice.ENGINE_SYSTEM) "" else "1.0",
                 pitch = if (engine?.engineType == ReadAloudVoice.ENGINE_SYSTEM) "" else "1.0",
                 format = engine?.let { defaultFormat(it.engineType, it.engineId) }.orEmpty(),
@@ -413,7 +415,7 @@ class CloudTtsViewModel(
             style = cloudConfig?.style.orEmpty(),
             role = cloudConfig?.role.orEmpty(),
             instructions = cloudConfig?.instructions.orEmpty(),
-            automaticEmotion = cloudConfig?.automaticEmotion != false,
+            automaticEmotion = cloudConfig?.automaticEmotion ?: defaultAutomaticEmotion(voice.engineType, voice.engineId),
             characterPersonality = cloudConfig?.characterPersonality != false,
             thoughtPerformance = cloudConfig?.thoughtPerformance != false,
             speed = when {
@@ -448,6 +450,7 @@ class CloudTtsViewModel(
                 engineType = engine.engineType,
                 engineId = engine.engineId,
                 engineName = engine.title,
+                automaticEmotion = defaultAutomaticEmotion(engineType, engineId),
                 voiceId = "",
                 voiceName = "",
                 selectedVoiceIds = persistentSetOf(),
@@ -1104,6 +1107,9 @@ class CloudTtsViewModel(
             format = editor.format.ifBlank { "mp3" },
         )
     }
+
+    private fun defaultAutomaticEmotion(engineType: String, engineId: String) =
+        engineType != ReadAloudVoice.ENGINE_CLOUD || engines.none { it.id == engineId && it.isMimoClone() }
 
     private fun cloudProviderOf(engineType: String, engineId: String): CloudTtsProviderType? =
         if (engineType == ReadAloudVoice.ENGINE_CLOUD) {

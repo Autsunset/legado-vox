@@ -29,7 +29,8 @@ internal object MimoTtsRequestFactory {
     ): String {
         val dialect = dialectTag(style, model)
         // Raw neighboring prose can leak into generated audio even with "do not read" prompts.
-        val contextStyle = if (style.isBlank() && context.isNotBlank()) {
+        // Neighboring dialogue can belong to a different speaker. Keep the reference delivery.
+        val contextStyle = if (model != MimoTtsCatalog.MODEL_CLONE && style.isBlank() && context.isNotBlank()) {
             CloudTtsEmotionMapper.map(
                 CloudTtsProviderType.Mimo,
                 SpeechEmotionDetector.detect(speechText, context).storageValue,

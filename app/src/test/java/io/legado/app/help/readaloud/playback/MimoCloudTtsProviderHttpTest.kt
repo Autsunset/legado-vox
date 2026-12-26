@@ -58,19 +58,52 @@ class MimoCloudTtsProviderHttpTest {
     }
 
     @Test
+    fun `clone follows reference or explicit style and opt in emotion`() =
+        withMimoServer { preset, _, captured ->
+            val engine = preset.copy(model = "mimo-v2.5-tts-voiceclone")
+            val synthesizer = synthesizerFor(engine)
+            val reference = "data:audio/wav;base64,YQ=="
+            for ((traits, expected) in listOf(
+                "{}" to "",
+                """{"automaticEmotion":true,"style":"平静"}""" to "平静",
+                """{"automaticEmotion":true}""" to "开心",
+            )) {
+                val voice = ReadAloudVoice(
+                    "clone", ReadAloudVoice.ENGINE_CLOUD, engine.id, reference, "参考音",
+                    traitsJson = traits, emotionCatalogJson = """["开心"]""",
+                )
+                runBlocking {
+                    synthesizer.synthesize(
+                        voice, "你好。", temporaryFolder.newFile(),
+                        styleOverride = SpeechEmotion.Cheerful.storageValue, context = "她哭喊着。",
+                    )
+                }
+                val body = JsonParser.parseString(captured.get().body).asJsonObject
+                assertEquals(reference, body.getAsJsonObject("audio")["voice"].asString)
+                assertEquals(expected, body.getAsJsonArray("messages")[0].asJsonObject["content"].asString)
+                assertEquals("你好。", body.getAsJsonArray("messages")[1].asJsonObject["content"].asString)
+                assertTrue(CloudTtsAudioSynthesizer.cacheKeySuffix(voice).isNotEmpty())
+            }
+        }
+
+    private fun synthesizerFor(engine: CloudTtsEngine): CloudTtsAudioSynthesizer {
+        val gateway = object : CloudTtsEngineGateway {
+            override fun observeAll() = flowOf(listOf(engine))
+            override suspend fun getAll() = listOf(engine)
+            override suspend fun get(id: String) = engine.takeIf { it.id == id }
+            override suspend fun upsert(engine: CloudTtsEngine) = error("not used")
+            override suspend fun delete(engine: CloudTtsEngine) = error("not used")
+        }
+        return CloudTtsAudioSynthesizer(
+            gateway,
+            CloudTtsProviderRegistry(listOf(MimoCloudTtsProvider(httpClientProvider = { OkHttpClient() }))),
+        )
+    }
+
+    @Test
     fun `saved Cantonese reading style survives automatic emotion and bypasses old cache`() =
         withMimoServer { engine, wav, captured ->
-            val gateway = object : CloudTtsEngineGateway {
-                override fun observeAll() = flowOf(listOf(engine))
-                override suspend fun getAll() = listOf(engine)
-                override suspend fun get(id: String) = engine.takeIf { it.id == id }
-                override suspend fun upsert(engine: CloudTtsEngine) = error("not used")
-                override suspend fun delete(engine: CloudTtsEngine) = error("not used")
-            }
-            val synthesizer = CloudTtsAudioSynthesizer(
-                gateway,
-                CloudTtsProviderRegistry(listOf(MimoCloudTtsProvider(httpClientProvider = { OkHttpClient() }))),
-            )
+            val synthesizer = synthesizerFor(engine)
             val voice = ReadAloudVoice(
                 id = "cantonese",
                 engineType = ReadAloudVoice.ENGINE_CLOUD,

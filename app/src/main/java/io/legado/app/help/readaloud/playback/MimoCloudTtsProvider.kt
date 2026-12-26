@@ -151,7 +151,7 @@ internal class MimoCloudTtsProvider(
     ): Request {
         val style = request.style.trim()
         val inlineStyle = request.context.isBlank() && style in INLINE_STYLES &&
-            engine.model != MimoTtsCatalog.MODEL_DESIGN
+            engine.model.trim() !in listOf(MimoTtsCatalog.MODEL_DESIGN, MimoTtsCatalog.MODEL_CLONE)
         val assistantContent = if (inlineStyle && !request.text.startsWith("($style)")) {
             "($style)${request.text}"
         } else {
