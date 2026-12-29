@@ -11,6 +11,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuleBasedSpeechSegmenterTest {
+    @Test fun referencesAndIntrospectionKeepTheirOwnRoles() {
+        for (term in listOf("“池水”", "“启明仙帝”", "“登仙令？”", "【红尘】", "《寄情》", "牌位上写着“先师之位”。")) {
+            val source = paragraph(0, term)
+            val segments = RuleBasedSpeechSegmenter.segment(listOf(source))
+            assertEquals(term, SpeechRoleType.Narrator, segments.single().roleType)
+            assertCoverage(listOf(source), segments)
+        }
+        for (thought in listOf("“我所思，我所念，我所求……”", "“不，我在瞎想什么呢！”", "他暗自思忖：“是谁？”")) {
+            val source = paragraph(0, thought)
+            val segments = RuleBasedSpeechSegmenter.segment(listOf(source))
+            assertEquals(thought, SpeechRoleType.Thought, segments.last().roleType)
+            assertCoverage(listOf(source), segments)
+        }
+    }
+
 
     @Test
     fun `splits narration and dialogue without losing text`() {

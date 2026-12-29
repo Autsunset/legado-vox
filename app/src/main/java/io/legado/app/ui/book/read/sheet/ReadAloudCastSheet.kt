@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.feature.reader.core.cast.CastMarkers
 import io.legado.app.help.readaloud.cast.CastAssignmentStore
+import io.legado.app.help.readaloud.cast.ExtraCast
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.ReadBookIntent
 import io.legado.app.ui.book.read.ReadMenuConfig
@@ -102,6 +103,7 @@ fun ReadAloudCastSheet(
     var pool by remember(loadKey) { mutableStateOf(data.initialPool) }
     var voiceId by remember(loadKey) { mutableStateOf(data.initialVoiceId) }
     var voiceEffect by remember(loadKey) { mutableStateOf(data.initialVoiceEffect) }
+    val extra = ExtraCast.fromId(selectedCharacterId)
     var voiceQuery by remember(loadKey) {
         mutableStateOf(
             data.voices.firstOrNull { it.id == data.initialVoiceId }?.displayName
@@ -181,7 +183,7 @@ fun ReadAloudCastSheet(
                                 id = "name",
                                 label = stringResource(R.string.cast_character_name),
                                 value = name,
-                                options = data.characters.map {
+                                options = ExtraCast.entries.map { CastOption(it.id, it.label) } + data.characters.map {
                                     CastOption(it.id, CastMarkers.labelOf(it.name, it.poolLabel))
                                 },
                                 expanded = expandedRow == "name",
@@ -191,6 +193,13 @@ fun ReadAloudCastSheet(
                                     selectedCharacterId = ""
                                 },
                                 onSelected = { option ->
+                                    ExtraCast.fromId(option.key)?.let { selected ->
+                                        selectedCharacterId = selected.id
+                                        name = selected.label
+                                        pool = ""
+                                        voiceId = ""
+                                        voiceQuery = ""
+                                    }
                                     data.characters.firstOrNull { it.id == option.key }?.let { c ->
                                         selectedCharacterId = c.id
                                         name = c.name
@@ -223,7 +232,7 @@ fun ReadAloudCastSheet(
                                 },
                                 onExpand = { open -> expandedRow = if (open) "pool" else null },
                             ),
-                            CastFieldSpec(
+                            if (extra == null) CastFieldSpec(
                                 id = "voice",
                                 label = stringResource(R.string.cast_voice),
                                 value = voiceQuery,
@@ -236,7 +245,7 @@ fun ReadAloudCastSheet(
                                     voiceQuery = it.label
                                 },
                                 onExpand = { open -> expandedRow = if (open) "voice" else null },
-                            ),
+                            ) else null,
                             CastFieldSpec(
                                 id = "effect",
                                 label = stringResource(R.string.cast_voice_effect_sentence),
@@ -249,11 +258,11 @@ fun ReadAloudCastSheet(
                                 onSelected = { voiceEffect = it.key },
                                 onExpand = { open -> expandedRow = if (open) "effect" else null },
                             ),
-                        ),
+                        ).filterNotNull(),
                     )
 
                     // 试听：念正文这一句，用的就是当前选中的音色
-                    VoiceAuditionButton(
+                    if (extra == null) VoiceAuditionButton(
                         voiceId = voiceId,
                         text = quoteText.orEmpty(),
                         // 段级留空时听的是角色的全局那份，与朗读侧的取值规则一致
@@ -284,7 +293,7 @@ fun ReadAloudCastSheet(
                         )
                         Spacer(Modifier.width(4.dp))
                         MediumOutlinedButton(
-                            enabled = CastMarkers.isValidName(name),
+                            enabled = extra == null && CastMarkers.isValidName(name),
                             onClick = {
                                 onIntent(
                                     ReadBookIntent.CreateRoleCast(

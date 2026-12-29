@@ -62,8 +62,21 @@ class LocalCharacterSpeakerResolverTest {
             "秦轩问道：“去哪？”\n石毅答道：“城里。”\n***\n“何时？”" to listOf("秦轩", "石毅", null),
             "秦轩说道：“走吧。”众人齐声喊道：“好！”" to listOf("秦轩", null),
             "“冷吗？”\n秦轩答道：“还好。”" to listOf(null, "秦轩"),
+            "“其实。”石毅清了下嗓子，开口说道：“我要下山。”" to listOf("石毅", "石毅"),
+            "“不过，”秦轩接着说：“先等一等。”" to listOf("秦轩", "秦轩"),
+            "“不服气？”秦轩笑道：“你宗？呸！”" to listOf(null, "秦轩"),
+            "“说完了。”说完，她看向秦轩：“走吧。”" to listOf(null, null),
+            "秦轩说：“走！”石毅说：“好！”“轰隆隆！！！”" to listOf("秦轩", "石毅", null),
         )
         cases.forEach { (text, expected) -> assertEquals(text, expected, speakers(text)) }
+    }
+
+    @Test fun onlyLongUninterruptedMonologuesContinue() {
+        val line = "“${"这一段是关于山中往事的讲解。".repeat(6)}”"
+        val lecture = "石毅说道：" + List(32) { line }.joinToString("\n")
+        assertEquals(List(32) { "石毅" }, speakers(lecture))
+        assertEquals(listOf("石毅", null), speakers("石毅说道：$line\n“真的吗？”"))
+        assertEquals(listOf("石毅", null), speakers("石毅说道：$line\n\n$line"))
     }
 
     @Test fun voiceCueNeedsUniqueMatchingGenderAndAge() {

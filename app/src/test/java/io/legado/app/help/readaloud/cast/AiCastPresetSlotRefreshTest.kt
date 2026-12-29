@@ -53,6 +53,15 @@ class AiCastPresetSlotRefreshTest {
         )
     }
 
+    @Test fun previousDefaultsGainExtraSupportWithoutAlteringEditedSlots() {
+        val edited = AiCastPresetStore.PREVIOUS_JUDGMENT_RULES + "保留这段用户指令"
+        seedSlot(AiCastPresetStore.RULE_SLOT_ID, edited)
+        seedSlot(AiCastPresetStore.FORMAT_CONTRACT_ID, AiCastPresetStore.PREVIOUS_CONTRACT)
+        AiCastPresetStore.loadPresets()
+        assertEquals(edited, AiCastPresetStore.judgmentRules())
+        assertEquals(AiCastPresetStore.DEFAULT_CONTRACT, AiCastPresetStore.contract())
+    }
+
     @Test fun `逐字未改的旧默认规则行被刷成当前默认`() {
         seedSlot(AiCastPresetStore.RULE_SLOT_ID, AiCastPresetStore.LEGACY_SLOT_JUDGMENT_RULES)
 

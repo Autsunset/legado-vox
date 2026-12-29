@@ -59,13 +59,16 @@ object CastSpeechOverlay {
         // 提前返回的这几路整章按旁白读，计划会直接当播放队列用：不发声段仍要按同一口径丢掉
         if (!multiRole && effects.isEmpty()) return dropSilentUnits(plan).first
         // 段级变声器按引号序号存在分配表里（正文胶囊那一栏设的，只管那一句）
-        val effectsOfQuote = if (paragraphs.isEmpty() || !multiRole) {
-            emptyMap()
+        val assignments = if (paragraphs.isEmpty() || !multiRole) {
+            emptyList()
         } else {
             appDb.chapterRoleAssignmentDao.getForChapter(bookUrl, chapterIndex)
-                .filter { it.voiceEffect.isNotBlank() }
-                .associate { it.quoteOrdinal to it.voiceEffect }
         }
+        val effectsOfQuote = assignments.filter { it.voiceEffect.isNotBlank() }
+            .associate { it.quoteOrdinal to it.voiceEffect }
+        val extras = assignments.mapNotNull { row ->
+            ExtraCast.fromId(row.characterId)?.let { row.quoteOrdinal to it }
+        }.toMap()
         val spans = if (multiRole) spansOf(paragraphs, effectsOfQuote) else emptyList()
         if (spans.isEmpty() && effects.isEmpty()) {
             // 正文里没有角色标记：要么没开「多角色分配」（标记由它注入），要么这一章还没分配过角色
@@ -85,6 +88,13 @@ object CastSpeechOverlay {
             BookVoiceBinding.SUBJECT_NARRATOR,
             voices,
         )
+        val extraVoices = if (extras.isEmpty()) emptyMap() else {
+            val unknown = gateway.getBinding(bookUrl, BookVoiceBinding.SUBJECT_UNKNOWN, BookVoiceBinding.SUBJECT_UNKNOWN)
+                ?.voiceId?.let(voices::get)
+            val crowd = gateway.getBinding(bookUrl, BookVoiceBinding.SUBJECT_CROWD, BookVoiceBinding.SUBJECT_CROWD)
+                ?.voiceId?.let(voices::get)
+            extraVoiceSelections(assignments, voices, VoicePoolStore.voicePoolMap(), unknown, crowd, narrator)
+        }
         // 官方人物页/AI 识别建的角色可能还没选过音色（没进过配音页）：按声音池就地补一次，
         // 否则那句角色台词会退回旁白音。ensureVoice 幂等，选完落库并镜像绑定。
         val picked = HashMap<String, CastCharacter>()
@@ -138,6 +148,21 @@ object CastSpeechOverlay {
                 )
 
                 span == null -> item.copy(segment = segment, voice = regexVoice ?: item.voice)
+
+                span.ordinal in extras -> {
+                    val selection = extraVoices.getValue(span.ordinal)
+                    item.copy(
+                        segment = segment.copy(
+                            roleType = if (extras[span.ordinal] == ExtraCast.Crowd) SpeechRoleType.Crowd else SpeechRoleType.Character,
+                            characterId = null,
+                            characterName = "",
+                            voiceEffect = span.effect,
+                        ),
+                        voice = regexVoice ?: selection.voice,
+                        fallbackVoices = selection.fallbackVoices,
+                        characterPerformance = null,
+                    )
+                }
 
                 character == null -> item.copy(
                     segment = segment.copy(

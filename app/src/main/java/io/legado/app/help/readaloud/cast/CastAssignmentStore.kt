@@ -159,13 +159,14 @@ object CastAssignmentStore {
             .map { VoiceOption(it.id, it.displayName, poolOf[it.id].orEmpty()) }
         val assignment = appDb.chapterRoleAssignmentDao.getOne(bookUrl, chapterIndex, ordinal)
         val character = assignment?.let { appDb.castCharacterDao.getById(it.characterId) }
+        val extra = assignment?.let { ExtraCast.fromId(it.characterId) }
         return SheetData(
             bookUrl = bookUrl,
             characters = characters,
             pools = pools,
             voices = voices,
             assigned = assignment != null,
-            initialCharacterId = character?.id.orEmpty(),
+            initialCharacterId = character?.id ?: extra?.id.orEmpty(),
             initialName = character?.name ?: assignment?.characterName.orEmpty(),
             initialPool = character?.poolLabel ?: assignment?.voicePoolLabel.orEmpty(),
             initialVoiceId = character?.voiceId.orEmpty(),
@@ -232,6 +233,12 @@ object CastAssignmentStore {
         val name = characterName.trim()
         if (name.isEmpty() || !CastMarkers.isValidName(name)) return CastResult.INVALID_NAME
         val pool = voicePoolLabel.trim().take(12)
+        val extra = ExtraCast.fromId(selectedCharacterId)
+        if (extra != null) {
+            if (pool.isNotBlank() && pool !in VoicePoolStore.enabledPoolNames()) return CastResult.NOT_FOUND
+            assign(bookUrl, chapterIndex, quoteOrdinal, extra.id, extra.label, pool, voiceEffect)
+            return CastResult.OK
+        }
         val target = resolveCharacter(bookUrl, selectedCharacterId, name, pool)
             ?: return CastResult.NOT_FOUND
         val base = target.copy(
@@ -328,9 +335,9 @@ object CastAssignmentStore {
      * [voiceEffect] 是这一句的段级变声器（空 = 跟随角色全局），朗读侧的取值规则见
      * [io.legado.app.help.readaloud.effect.VoiceEffectStore.ofSpeech]。
      *
-     * [thoughtQuote] = 这一句是不是**单引号**台词（心声那一类）。null = 调用方没扫过正文，
+     * [thoughtQuote] = 这一句是否为心声。null = 调用方没扫过正文，
      * 由本函数现查 [thoughtOrdinals]；AI 分配那一趟整章已经数过一遍，直接传布尔值，
-     * 免得每句重读一次正文。只在**建行**那一刻起作用：单引号那句第一次被分配时默认套上
+     * 免得每句重读一次正文。只在**建行**那一刻起作用：心声第一次被分配时默认套上
      * [io.legado.app.help.readaloud.effect.VoiceEffectStore.THOUGHT_EFFECT]，
      * 用户后来在胶囊里清空或改掉就永不再补——空串在读取时区分不出「没设过」和「清过」，
      * 所以这份默认只能写一次，落点就是这个唯一的建行出口（confirm / create / AI 分配都走这里）。
@@ -344,10 +351,11 @@ object CastAssignmentStore {
         voicePoolLabel: String,
         voiceEffect: String = "",
         thoughtQuote: Boolean? = null,
-    ) {
+        onlyIfAbsent: Boolean = false,
+    ): Boolean {
         val now = System.currentTimeMillis()
         val dao = appDb.chapterRoleAssignmentDao
-        val existing = dao.getOne(bookUrl, chapterIndex, quoteOrdinal)
+        val existing = if (onlyIfAbsent) null else dao.getOne(bookUrl, chapterIndex, quoteOrdinal)
         val effect = voiceEffect.trim().take(24).ifBlank {
             val isThought = thoughtQuote ?: (quoteOrdinal in thoughtOrdinals(bookUrl, chapterIndex))
             if (existing == null && isThought) {
@@ -356,29 +364,23 @@ object CastAssignmentStore {
                 VoiceEffectStore.NONE
             }
         }
-        dao.upsert(
-            ChapterRoleAssignment(
-                bookUrl = bookUrl,
-                chapterIndex = chapterIndex,
-                quoteOrdinal = quoteOrdinal,
-                characterId = characterId,
-                characterName = characterName,
-                voicePoolLabel = voicePoolLabel,
-                voiceEffect = effect,
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now,
-            ),
+        val assignment = ChapterRoleAssignment(
+            bookUrl = bookUrl,
+            chapterIndex = chapterIndex,
+            quoteOrdinal = quoteOrdinal,
+            characterId = characterId,
+            characterName = characterName,
+            voicePoolLabel = voicePoolLabel,
+            voiceEffect = effect,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
         )
+        if (onlyIfAbsent) return dao.insertIfAbsent(assignment) != -1L
+        dao.upsert(assignment)
+        return true
     }
 
-    /**
-     * 本章以**单引号**开口的锚点序号（= 心声那一类台词）。
-     *
-     * 尺子与注入/胶囊/AI 分配完全同一个：内容处理之后、标记注入之前的段落逐字符喂
-     * [CastMarkers.CastQuoteTracker]，`feed` 返回 true 的那个字符就是该锚点的开引号
-     * （判档口径见 [CastMarkers.SingleQuoteOpens]）。
-     * 消费方只有 [assign]：新建分配行时决定要不要默认写「心声混响」。
-     */
+    /** 手工分配和 AI 使用相同的心声判断与正文锚点。 */
     suspend fun thoughtOrdinals(bookUrl: String, chapterIndex: Int): Set<Int> {
         CastSyntaxStore.current()
         val book = appDb.bookDao.getBook(bookUrl) ?: return emptySet()
@@ -390,15 +392,8 @@ object CastAssignmentStore {
                 .textList,
             adaptSpecialStyle = AppConfig.adaptSpecialStyle,
         )
-        val tracker = CastMarkers.CastQuoteTracker()
         val ordinals = HashSet<Int>()
-        paragraphs.forEach { paragraph ->
-            paragraph.forEach { ch ->
-                if (tracker.feed(ch) && ch in CastMarkers.SingleQuoteOpens) {
-                    ordinals += tracker.lastCastOrdinal
-                }
-            }
-        }
+        castDialogueAnchors(paragraphs, emptySet(), ordinals)
         return ordinals
     }
 

@@ -16,7 +16,7 @@ import io.legado.app.domain.model.readaloud.SpeechSegmentDraft
  */
 object RuleBasedSpeechSegmenter {
 
-    const val VERSION = "rule-segmenter-v4-dialogue-turns"
+    const val VERSION = "rule-segmenter-v5-quote-references"
 
     private val quotePairs = mapOf(
         '“' to '”',
@@ -27,7 +27,6 @@ object RuleBasedSpeechSegmenter {
         '\'' to '\'',
     )
     private val sentencePunctuation = setOf('。', '！', '？', '…', '!', '?')
-    private val thoughtCueRegex = Regex("(?:心想|心道|暗道|想道)[，,：:\\s]*$")
     private val speechCueRegex = Regex(
         "(?:说|说道|问|问道|答|答道|喊|喊道|叫|叫道|喝道|笑道|低声道|沉声道|怒道|开口道)$"
     )
@@ -54,9 +53,9 @@ object RuleBasedSpeechSegmenter {
         val result = mutableListOf<SpeechSegmentDraft>()
         var openQuote: OpenQuote? = null
 
-        paragraphs.forEach { paragraph ->
+        paragraphs.forEachIndexed { index, paragraph ->
             val text = paragraph.text
-            if (text.isEmpty()) return@forEach
+            if (text.isEmpty()) return@forEachIndexed
             var cursor = 0
 
             openQuote?.let { quote ->
@@ -69,7 +68,7 @@ object RuleBasedSpeechSegmenter {
                         0.68f,
                         quote.emotion,
                     )
-                    return@forEach
+                    return@forEachIndexed
                 }
                 result += paragraph.segment(0, close + 1, quote.roleType, 0.68f, quote.emotion)
                 cursor = close + 1
@@ -86,7 +85,9 @@ object RuleBasedSpeechSegmenter {
                 val open = text[openIndex]
                 val closeChar = quotePairs.getValue(open)
                 val closeIndex = text.indexOf(closeChar, openIndex + 1)
-                val roleType = quoteRole(text, openIndex, closeIndex)
+                val roleType = quoteRole(
+                    text, openIndex, closeIndex, paragraphs.getOrNull(index - 1)?.text, paragraphs.getOrNull(index + 1)?.text,
+                )
                 val context = text.substring((openIndex - 32).coerceAtLeast(0), openIndex)
                 val spokenText = text.substring(
                     openIndex + 1,
@@ -155,14 +156,25 @@ object RuleBasedSpeechSegmenter {
         output += paragraph.segment(start, end, SpeechRoleType.Narrator, 0.95f)
     }
 
-    private fun quoteRole(text: String, openIndex: Int, closeIndex: Int): SpeechRoleType {
+    private fun quoteRole(
+        text: String, openIndex: Int, closeIndex: Int, previousLine: String?, nextLine: String?,
+    ): SpeechRoleType {
         val contextBefore = text.substring((openIndex - 24).coerceAtLeast(0), openIndex)
-        if (thoughtCueRegex.containsMatchIn(contextBefore)) return SpeechRoleType.Thought
+            .ifBlank { previousLine.orEmpty().takeLast(24) }
+        if (closeIndex >= 0 && DialogueCues.isReference(text, openIndex, closeIndex + 1, previousLine, nextLine)) {
+            return SpeechRoleType.Narrator
+        }
+        if (DialogueCues.thoughtCue.containsMatchIn(contextBefore)) return SpeechRoleType.Thought
         val speechCue = contextBefore.trimEnd { it.isWhitespace() || it in "，,：:" }
         if (speechCueRegex.containsMatchIn(speechCue)) return SpeechRoleType.Character
         if (closeIndex < 0) return SpeechRoleType.Character
+        if (DialogueCues.isThought(text.substring(openIndex, closeIndex + 1))) return SpeechRoleType.Thought
         val following = text.substring(closeIndex + 1, minOf(text.length, closeIndex + 33))
-        if (contextBefore.isBlank() && text.length == closeIndex + 1) return SpeechRoleType.Character
+        val nextQuote = following.indexOfFirst { it in quotePairs }
+        if (nextQuote > 0 && DialogueCues.linksHalves(
+                text.substring(openIndex, closeIndex + 1), following.substring(0, nextQuote)
+            )) return SpeechRoleType.Character
+        if (openIndex == 0 && text.length == closeIndex + 1) return SpeechRoleType.Character
         val postCue = following.takeWhile { it !in sentencePunctuation && it !in quotePairs }
         if (speechCueRegex.containsMatchIn(postCue.trim())) return SpeechRoleType.Character
         if (text.getOrNull(closeIndex + 1) in quotePairs || text.getOrNull(openIndex - 1) in quotePairs.values) {

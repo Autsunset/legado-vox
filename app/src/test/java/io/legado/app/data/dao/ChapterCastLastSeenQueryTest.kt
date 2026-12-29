@@ -56,6 +56,15 @@ class ChapterCastLastSeenQueryTest {
         db.close()
     }
 
+    @Test fun delayedAiResultOnlyClaimsUnassignedQuotes() = runBlocking {
+        val dao = db.chapterRoleAssignmentDao
+        val incoming = row("cast:extra:passerby", "路人", currentChapter)
+        assertEquals(-1L, dao.insertIfAbsent(incoming))
+        assertEquals("old", dao.getOne(bookUrl, currentChapter, 0)?.characterId)
+        dao.insertIfAbsent(incoming.copy(quoteOrdinal = 1))
+        assertEquals("路人", dao.getOne(bookUrl, currentChapter, 1)?.characterName)
+    }
+
     private fun row(
         characterId: String,
         characterName: String,

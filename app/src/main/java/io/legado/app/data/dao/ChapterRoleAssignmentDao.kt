@@ -1,6 +1,8 @@
 package io.legado.app.data.dao
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 import io.legado.app.data.entities.ChapterRoleAssignment
@@ -76,6 +78,10 @@ interface ChapterRoleAssignmentDao {
 
     @Upsert
     suspend fun upsert(assignment: ChapterRoleAssignment)
+
+    /** AI 返回前用户可能刚改过这句。已有记录永远由手动入口负责更新。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(assignment: ChapterRoleAssignment): Long
 
     /** 角色改名/换池后同步所有引用它的分配行冗余字段（胶囊与标记全局更新）。 */
     @Query(

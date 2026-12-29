@@ -171,26 +171,17 @@ class AiCastAssignUseCase(
                 .textList,
             adaptSpecialStyle = AppConfig.adaptSpecialStyle,
         )
-        // 与注入侧同规则数锚点：逐段喂同一字符流，tracker 章级共享。
-        // 一段可以有多个锚点，全部逐条送出（旧实现段内只保留最后一个，前面的句子 AI 从没见过）。
-        val tracker = CastMarkers.CastQuoteTracker()
-        val anchors = ArrayList<List<Pair<Int, Int>>>()
-        // 单引号开口的那几个锚点 = 心声那一类台词：建行时默认给它套「心声混响」，
-        // 这里顺手记下来是为了不必让 CastAssignmentStore.assign 每句再读一遍本章正文
-        // （口径与 CastAssignmentStore.thoughtOrdinals 完全一致，判档看 CastMarkers.SingleQuoteOpens）。
-        val thoughtOrdinals = HashSet<Int>()
-        for (paragraph in paragraphs) {
-            val hits = ArrayList<Pair<Int, Int>>()
-            for ((pos, ch) in paragraph.withIndex()) {
-                if (tracker.feed(ch)) {
-                    hits += tracker.lastCastOrdinal to pos
-                    if (ch in CastMarkers.SingleQuoteOpens) thoughtOrdinals += tracker.lastCastOrdinal
-                }
-            }
-            anchors += hits
+        val existing = if (reassign) emptySet() else {
+            appDb.chapterRoleAssignmentDao.getForChapter(book.bookUrl, chapterIndex)
+                .mapTo(hashSetOf()) { it.quoteOrdinal }
         }
+        val thoughtOrdinals = hashSetOf<Int>()
+        val anchors = castDialogueAnchors(paragraphs, existing, thoughtOrdinals)
         val windows = buildWindows(paragraphs, anchors)
-        if (windows.isEmpty()) return@withContext
+        if (windows.isEmpty()) {
+            if (reassign) appDb.chapterRoleAssignmentDao.deleteChapter(book.bookUrl, chapterIndex)
+            return@withContext
+        }
         val preset = aiProfileGateway.getTaskPreset(AiTaskType.IDENTIFY_CHARACTERS)
             ?: aiProfileGateway.getTaskPreset(AiTaskType.CHAT)
             ?: error("未配置 AI 模型，无法使用 AI 分配角色")
@@ -205,6 +196,7 @@ class AiCastAssignUseCase(
         // 每个角色距上次说话过了多少章：叙述写「熟悉的面孔」「想不起是谁」时，那个人几乎就是
         // 久未出场的那位；模型手上没有这条就只能凭空造一个身份词（「客人」）。两套 id 都建索引，先按 id 再按名字兜底。
         val lastSeen = appDb.chapterRoleAssignmentDao.getLastSeenBefore(book.bookUrl, chapterIndex)
+            .filter { ExtraCast.fromId(it.characterId) == null }
         val lastSeenById = lastSeen.groupBy { it.characterId }
             .mapValues { (_, rows) -> rows.maxOf { it.lastChapterIndex } }
         val lastSeenByName = lastSeen.filter { it.characterName.isNotBlank() }.groupBy { it.characterName }
@@ -261,6 +253,7 @@ class AiCastAssignUseCase(
                     payload = payload,
                     onStream = onStream,
                 ),
+                pools,
             ) ?: error("AI 的回复里读不出 JSON（被截断或换了格式）")
             // 书级记忆滚动更新：AI 返回非空 memory 才覆盖（返回原样也安全）。
             // 一次性群杂（新生甲/工作人员们）在存之前去掉：它们每章换个编号，
@@ -346,19 +339,33 @@ class AiCastAssignUseCase(
         bookUrl: String,
         chapterIndex: Int,
         window: CastWindow,
-        assignments: List<AiCastPayload.Assignment>,
+        assignments: List<CastAnswer>,
         pools: List<String>,
         known: MutableList<CastCharacter>,
         thoughtOrdinals: Set<Int>,
         profiles: List<BookCharacterProfile>,
     ): List<AiCastPayload.Speaker> {
-        val pending = window.pending.toSet()
-        val byOrdinal = assignments
-            .filter { it.i in pending }
-            .associateBy({ it.i }, { it })
+        // A manual assignment may have arrived while the model was responding.
+        val assigned = appDb.chapterRoleAssignmentDao.getForChapter(bookUrl, chapterIndex)
+            .mapTo(hashSetOf()) { it.quoteOrdinal }
+        val byOrdinal = assignments.associateBy { it.i }
         val speakers = ArrayList<AiCastPayload.Speaker>()
         for (ordinal in window.pending) {
+            if (ordinal in assigned) continue
             val answer = byOrdinal[ordinal] ?: continue
+            if (answer.extra != null) {
+                CastAssignmentStore.assign(
+                    bookUrl = bookUrl,
+                    chapterIndex = chapterIndex,
+                    quoteOrdinal = ordinal,
+                    characterId = answer.extra.id,
+                    characterName = answer.extra.label,
+                    voicePoolLabel = answer.pool,
+                    thoughtQuote = ordinal in thoughtOrdinals,
+                    onlyIfAbsent = true,
+                )
+                continue
+            }
             val raw = answer.name.trim()
             if (raw.isEmpty() || !CastMarkers.isValidName(raw) || isPlaceholderName(raw)) continue
             val name = raw.take(24)
@@ -378,7 +385,7 @@ class AiCastAssignUseCase(
             }
             val knownIndex = known.indexOfFirst { it.id == character.id }
             if (knownIndex >= 0) known[knownIndex] = character else known += character
-            CastAssignmentStore.assign(
+            val inserted = CastAssignmentStore.assign(
                 bookUrl = bookUrl,
                 chapterIndex = chapterIndex,
                 quoteOrdinal = ordinal,
@@ -386,8 +393,9 @@ class AiCastAssignUseCase(
                 characterName = character.name,
                 voicePoolLabel = character.poolLabel,
                 thoughtQuote = ordinal in thoughtOrdinals,
+                onlyIfAbsent = true,
             )
-            speakers += AiCastPayload.Speaker(ordinal, character.name)
+            if (inserted) speakers += AiCastPayload.Speaker(ordinal, character.name)
         }
         return speakers
     }
@@ -572,20 +580,13 @@ class AiCastAssignUseCase(
      * 结构在但读不出 assignments = 抛错。两者必须区分，否则断网重连后拿到半截回复、
      * 服务商改了输出格式这类问题，界面上一个字的提示都没有。
      */
-    private fun parseResponse(raw: String): AiCastPayload.Response? {
+    private fun parseResponse(raw: String, pools: List<String>): AiCastPayload.Response? {
         val start = raw.indexOf('{')
         val end = raw.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return runCatching {
             val root = JsonParser.parseString(raw.substring(start, end + 1)).asJsonObject
-            val assignments = root.getAsJsonArray("assignments")?.map { element ->
-                val obj = element.asJsonObject
-                AiCastPayload.Assignment(
-                    i = obj.get("i").asInt,
-                    name = obj.get("name").asString,
-                    pool = obj.get("pool")?.asString.orEmpty(),
-                )
-            }.orEmpty()
+            val assignments = parseCastAnswers(requireNotNull(root.getAsJsonArray("assignments")), pools)
             val memoryElement = root.get("memory")
             val memory = memoryElement?.takeIf { it.isJsonPrimitive }?.asString
             AiCastPayload.Response(assignments, memory)
@@ -746,6 +747,5 @@ private object AiCastPayload {
         @SerializedName("bookMemory") val bookMemory: String,
     )
 
-    data class Assignment(val i: Int, val name: String, val pool: String)
-    data class Response(val assignments: List<Assignment>, val memory: String?)
+    data class Response(val assignments: List<CastAnswer>, val memory: String?)
 }

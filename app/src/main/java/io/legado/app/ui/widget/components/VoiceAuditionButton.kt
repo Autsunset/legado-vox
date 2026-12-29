@@ -119,7 +119,6 @@ fun rememberVoiceAuditionController(
             busy = false
             playing = false
             runCatching { player?.stop() }
-            Unit
         }
     }
     DisposableEffect(voiceId, text, effect, draft, group) {
