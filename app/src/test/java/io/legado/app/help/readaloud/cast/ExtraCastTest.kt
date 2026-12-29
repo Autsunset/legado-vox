@@ -11,6 +11,25 @@ class ExtraCastTest {
         JsonParser.parseString("[$json]").asJsonArray, listOf("男中年"),
     ).singleOrNull()
 
+    @Test fun classifiesDescriptionsOnlyForNewIdentitiesAndUsesTheBooksOwnPool() {
+        val group = "成年声线"
+        val inputs = JsonParser.parseString("""[
+            {"i":0,"name":"另一名医生","pool":"成年声线","confidence":0.86},
+            {"i":1,"name":"数位工人","confidence":0.95},
+            {"i":2,"name":"高级工程师","confidence":0.88},
+            {"i":3,"name":"一位记者","confidence":0.48},
+            {"i":4,"name":"林医生","pool":"成年声线","confidence":0.72}
+        ]""").asJsonArray
+        val answers = parseCastAnswers(inputs, listOf(group), setOf("高级工程师")).associateBy { it.i }
+        assertEquals(CastAnswer(0, "", group, ExtraCast.Passerby), answers[0])
+        assertEquals(ExtraCast.Crowd, answers[1]?.extra)
+        assertEquals("高级工程师", answers[2]?.name)
+        assertNull(answers[3])
+        assertEquals("林医生", answers[4]?.name)
+        val memory = "一名医生｜轮值｜｜成年声线\n高级工程师｜张工｜｜成年声线"
+        assertEquals("高级工程师｜张工｜｜成年声线", CastMemoryMirror.dropThrowawayExtras(memory, setOf("高级工程师")))
+    }
+
     @Test fun explicitGroupsUseEnabledPoolNamesAndNeverRescueWeakNamedGuesses() {
         assertEquals("石毅", answer("""{"i":1,"name":"石毅","group":"男中年","confidence":0.6}""")?.name)
         assertNull(answer("""{"i":1,"name":"石毅","group":"男中年","confidence":0.55}"""))
@@ -24,6 +43,16 @@ class ExtraCastTest {
         assertNull(answer("""{"i":4,"name":null,"confidence":0.72}"""))
         assertNull(answer("""{"i":4,"group":"男中年","confidence":0.9}"""))
         assertNull(answer("""{"i":1,"name":"石毅","confidence":0.5},{"i":1,"name":null,"group":"男中年","confidence":0.7}"""))
+    }
+
+    @Test fun keepsQuoteOrdinalsWhenSkippingPlaquesAndEmphasis() {
+        val paragraphs = listOf(
+            "牌位。", "「高天上圣大慈仁者明光大天尊玄穹高启明仙帝」",
+            "他对“以退为进”的说法深信不疑。",
+            "“走吧”他说道。", "“好！”", "“参见仙帝！”",
+        )
+        val anchors = castDialogueAnchors(paragraphs, emptySet(), mutableSetOf())
+        assertEquals(listOf(2, 3, 4), anchors.flatten().map { it.first })
     }
 
     @Test fun skippingReferencesEffectsAndSavedQuotesPreservesCapsuleOrdinals() {

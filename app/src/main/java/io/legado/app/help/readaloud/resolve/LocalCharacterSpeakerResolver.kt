@@ -9,7 +9,7 @@ import io.legado.app.domain.model.readaloud.SpeechRoleType
 import io.legado.app.help.readaloud.segment.RuleBasedSpeechSegmenter
 
 object LocalCharacterSpeakerResolver {
-    const val VERSION = "local-character-resolver-v6"
+    const val VERSION = "local-character-resolver-v7"
 
     private fun attribution(characters: List<SpeakerCharacter>, rules: List<SpeakerMatchRule>): DialogueAttribution {
         val byName = characters.groupBy { it.name }

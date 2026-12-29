@@ -55,7 +55,7 @@ object AiCastPresetStore {
     private const val KEY_REASONING_LEVEL = "reasoningLevel"
     /** 固定行出厂文本的代际：默认文本升级时 +1，并在 [refreshLegacySlotDefaults] 里补上一代原文。 */
     private const val KEY_SLOT_DEFAULT_VERSION = "promptSlotDefaultVersion"
-    private const val SLOT_DEFAULT_VERSION = 3
+    private const val SLOT_DEFAULT_VERSION = 4
 
     /** 说话人归并策略（预设 1）。 */
     private const val MERGE_IDENTITIES =
@@ -133,13 +133,25 @@ object AiCastPresetStore {
     private const val JUDGMENT_RULES_LABEL = "判断规则（与上面的分配要求冲突时以分配要求为准）：\n"
 
     internal const val PREVIOUS_JUDGMENT_RULES = JUDGMENT_RULES_LABEL + JUDGMENT_RULES_BODY
-    const val DEFAULT_JUDGMENT_RULES = JUDGMENT_RULES_LABEL +
+    internal const val V3_JUDGMENT_RULES = JUDGMENT_RULES_LABEL +
         SPEAKER_EVIDENCE + "定不出来时留空。\n" + NAME_RULES +
         "(7) 用 last 认旧人，结合 aliases、bookMemory 和 contextAfter 区分称谓与主名，" +
         "不许新建一个称谓角色去顶替具名角色。只有长期、稳定的专属称谓才可作为新主名。\n" +
         "(8) 确认是无名路人或群体且没有对应的具名角色时，用 group 选声音池，勿建人物档案或写入 memory。" +
         "拿不准身份时留空，低置信度不代表群演。\n" +
         "(9) 注意插入语前后同一人续说、连续长段讲述、内心独白和转场换人。\n" +
+        "(10) 推理从简，勿复述正文。"
+
+    const val DEFAULT_JUDGMENT_RULES = JUDGMENT_RULES_LABEL +
+        "(1) 优先依据 excerpt 引号外的说话动作，结合 scene 和相邻段落判断。\n" +
+        "(2) 区分发言者、听者和被谈论的人。称呼、转述和台词里提到的名字不能单独证明是谁在说话。\n" +
+        "(3) 先查 characters 的主名和 aliases，再查 bookMemory 的身份与关系，能对应到已有角色就沿用其主名。\n" +
+        "(4) 新建人物必须能唯一确认是同一个具体的人，且使用专有姓名或只属于此人的固定称谓。\n" +
+        "(5) 禁止把代词、泛称、普通职务、职业、辈分、等级与职务的组合、不定指或复数称呼当作新主名或写入 memory。\n" +
+        "(6) 确认是其他人物但无法唯一建档时，有身份、性别或年龄线索就用匹配的声音池。明确为路人但不明性别年龄时用 passerby_unknown，多人齐声用 crowd。\n" +
+        "(7) 用 last 认旧人，结合 contextAfter 追认章末发言者。不许新建一个称谓角色去顶替具名角色。\n" +
+        "(8) 证据不足时留空。不要把未确定的已有角色改判成群演。\n" +
+        "(9) 注意插入语前后同一人续说、连续长段讲述、内心独白和转场换人，勿将相邻的独立对白默认归给同一人。\n" +
         "(10) 推理从简，勿复述正文。"
 
     /** 内联在旧预设正文末尾的判断规则原文，[stripInlineJudgmentRules] 逐字匹配后从行里删掉。 */
@@ -187,12 +199,18 @@ object AiCastPresetStore {
 
     internal const val PREVIOUS_CONTRACT = OLD_OUTPUT + MEMORY_AND_INPUT
 
-    const val DEFAULT_CONTRACT = CONTRACT_LABEL +
+    internal const val V3_CONTRACT = CONTRACT_LABEL +
         "只返回 JSON。每个 i 取自 pending，confidence 是 0 到 1 的数字。格式示例：" +
         """{"assignments":[{"i":0,"name":"张三","pool":"男青年","confidence":0.9},{"i":1,"name":null,"group":"女中年","confidence":0.7},{"i":2,"name":null,"confidence":0.3}],"memory":"..."}""" +
         "\n具名优先，name 为最多 24 字的主名。已知人物沿用原池，全新人物按年龄、性别选择 pools 原名。" +
         "只有确定无名的路人才用 name=null、group=对应的 pools 原名。年龄性别不明用 group=passerby_unknown，群杂用 group=crowd。" +
         "未知时 name=null 且省略 group。勿把低分角色改为群演，勿将群演写入记忆。" + MEMORY_AND_INPUT
+
+    const val DEFAULT_CONTRACT = CONTRACT_LABEL +
+        "只返回含 assignments 数组和 memory 字符串的 JSON 对象。每项用 pending 中的 i，confidence 为 0 到 1 的数字。" +
+        "按顺序选一种：已有角色用原主名 name 和原 pool；可唯一确认的新人物用专有主名 name 和 pools 中的 pool，name 最多 24 字；" +
+        "能判断类型但无法唯一建档时 name=null、group 取 pools 原名或 passerby_unknown、crowd；" +
+        "无法判断时 name=null 并省略 group。禁止编造姓名、声音池或用低分人名推断群演。" + MEMORY_AND_INPUT
 
     /** AI 分配背景音乐的提示词（预设行 [SCENE_CONTRACT_ID] 的出厂值，整段可改）。 */
     const val DEFAULT_SCENE_PROMPT =
@@ -433,18 +451,19 @@ object AiCastPresetStore {
         val prefs: android.content.SharedPreferences =
             appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getInt(KEY_SLOT_DEFAULT_VERSION, 0) >= SLOT_DEFAULT_VERSION) return
-        refreshSlotIfLegacy(RULE_SLOT_ID, DEFAULT_JUDGMENT_RULES, PREVIOUS_JUDGMENT_RULES)
-        refreshSlotIfLegacy(FORMAT_CONTRACT_ID, DEFAULT_CONTRACT, PREVIOUS_CONTRACT)
-        refreshSlotIfLegacy(RULE_SLOT_ID, DEFAULT_JUDGMENT_RULES, LEGACY_SLOT_JUDGMENT_RULES)
-        refreshSlotIfLegacy(FORMAT_CONTRACT_ID, DEFAULT_CONTRACT, LEGACY_SLOT_CONTRACT)
+        refreshSlotIfLegacy(
+            RULE_SLOT_ID, DEFAULT_JUDGMENT_RULES, V3_JUDGMENT_RULES, PREVIOUS_JUDGMENT_RULES, LEGACY_SLOT_JUDGMENT_RULES,
+        )
+        refreshSlotIfLegacy(
+            FORMAT_CONTRACT_ID, DEFAULT_CONTRACT, V3_CONTRACT, PREVIOUS_CONTRACT, LEGACY_SLOT_CONTRACT,
+        )
         prefs.edit().putInt(KEY_SLOT_DEFAULT_VERSION, SLOT_DEFAULT_VERSION).apply()
     }
 
-    private fun refreshSlotIfLegacy(id: String, currentDefault: String, legacyDefault: String) {
+    private fun refreshSlotIfLegacy(id: String, currentDefault: String, vararg legacyDefaults: String) {
         val row = appDb.aiPromptPresetDao.getSync(id) ?: return
-        if (row.instruction.filterNot(Char::isWhitespace) ==
-            legacyDefault.filterNot(Char::isWhitespace)
-        ) {
+        val instruction = row.instruction.filterNot(Char::isWhitespace)
+        if (legacyDefaults.any { instruction == it.filterNot(Char::isWhitespace) }) {
             writeSlot(id, currentDefault)
         }
     }

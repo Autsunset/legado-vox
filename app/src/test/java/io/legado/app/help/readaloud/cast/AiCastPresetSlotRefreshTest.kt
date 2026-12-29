@@ -53,6 +53,15 @@ class AiCastPresetSlotRefreshTest {
         )
     }
 
+    @Test fun upgradesThe150DefaultWithoutOverwritingCustomInstructions() {
+        val custom = AiCastPresetStore.V3_CONTRACT + "\n保留我的输出规则"
+        seedSlot(AiCastPresetStore.RULE_SLOT_ID, AiCastPresetStore.V3_JUDGMENT_RULES)
+        seedSlot(AiCastPresetStore.FORMAT_CONTRACT_ID, custom)
+        AiCastPresetStore.loadPresets()
+        assertEquals(AiCastPresetStore.DEFAULT_JUDGMENT_RULES, AiCastPresetStore.judgmentRules())
+        assertEquals(custom, AiCastPresetStore.contract())
+    }
+
     @Test fun previousDefaultsGainExtraSupportWithoutAlteringEditedSlots() {
         val edited = AiCastPresetStore.PREVIOUS_JUDGMENT_RULES + "保留这段用户指令"
         seedSlot(AiCastPresetStore.RULE_SLOT_ID, edited)

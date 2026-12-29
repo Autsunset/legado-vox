@@ -16,7 +16,7 @@ import io.legado.app.domain.model.readaloud.SpeechSegmentDraft
  */
 object RuleBasedSpeechSegmenter {
 
-    const val VERSION = "rule-segmenter-v5-quote-references"
+    const val VERSION = "rule-segmenter-v6-inscriptions"
 
     private val quotePairs = mapOf(
         '“' to '”',

@@ -50,7 +50,11 @@ internal data class CastAnswer(
 )
 
 /** Conflicting rows for a single quote cannot turn a rejected named guess into a group. */
-internal fun parseCastAnswers(items: JsonArray, pools: List<String>): List<CastAnswer> {
+internal fun parseCastAnswers(
+    items: JsonArray,
+    pools: List<String>,
+    knownNames: Set<String> = emptySet(),
+): List<CastAnswer> {
     val answers = mutableMapOf<Int, CastAnswer?>()
     for (element in items) {
         val item = element.asJsonObject
@@ -58,10 +62,18 @@ internal fun parseCastAnswers(items: JsonArray, pools: List<String>): List<CastA
             ?.asString?.toIntOrNull()?.takeIf { it >= 0 } ?: continue
         answers[index] = if (index in answers) null else parseCastAnswer(item, index, pools)
     }
-    return answers.values.filterNotNull()
+    return answers.values.filterNotNull().map { answer ->
+        if (answer.extra != null || answer.name in knownNames) return@map answer
+        when (DialogueCues.describeSpeaker(answer.name)) {
+            DialogueCues.Description.Collective -> CastAnswer(answer.i, "", "", ExtraCast.Crowd)
+            DialogueCues.Description.Individual ->
+                CastAnswer(answer.i, "", answer.pool.takeIf { it in pools }.orEmpty(), ExtraCast.Passerby)
+            null -> answer
+        }
+    }
 }
 
-/** A legacy named answer may omit confidence. A group must be explicitly requested by the model. */
+/** Validate named confidence before handling descriptive labels or explicit groups. */
 private fun parseCastAnswer(item: JsonObject, index: Int, pools: List<String>): CastAnswer? {
     val score = item.get("confidence")?.let {
         if (!it.isJsonPrimitive || !it.asJsonPrimitive.isNumber || it.asDouble !in 0.0..1.0) return null

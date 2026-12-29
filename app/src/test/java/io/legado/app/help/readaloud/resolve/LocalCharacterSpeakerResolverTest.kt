@@ -10,7 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LocalCharacterSpeakerResolverTest {
-    private val cast = listOf("秦轩", "石毅", "吴行之", "陈离").map { character(it, it) }
+    private val cast = listOf("秦轩", "石毅", "吴行之", "陈离", "魂明境长老", "三长老").map { character(it, it) }
 
     private fun speakers(text: String): List<String?> {
         var offset = 0
@@ -24,6 +24,62 @@ class LocalCharacterSpeakerResolverTest {
                     .copy(start = draft.start, end = draft.end, roleType = draft.roleType)
             }
         return LocalCharacterSpeakerResolver.resolve(paragraphs, segments, cast).map { it.characterId }
+    }
+
+    @Test fun quantifiedSubjectsNeedAnImmediateSpeechVerb() {
+        val cases = listOf(
+            "一位魂明境长老笑道：“开始吧。”" to "魂明境长老",
+            "这时一位秦轩说道：“出发。”" to "秦轩",
+            "对面那位石毅答道：“等一下。”" to "石毅",
+            "那边的几位魂明境长老问道：“何时？”" to "魂明境长老",
+            "“好。”另一名石毅答道。" to "石毅",
+            "那位秦轩，石毅说道：“人来了。”" to "石毅",
+            "那位秦轩，他问道：“来吗？”" to null,
+            "秦轩对那位石毅说：“走吧。”" to "秦轩",
+            "说起那位秦轩说道：“走吧。”" to null,
+            "关于一位秦轩说道：“走吧。”" to null,
+            "提到另一位秦轩说道：“走吧。”" to null,
+            "一位十三长老说道：“走吧。”" to null,
+            "那位秦轩点头：“好。”" to null,
+            "那位秦轩心想：“还早。”" to null,
+        )
+        for ((source, expected) in cases) assertEquals(source, listOf(expected), speakers(source))
+    }
+
+    @Test fun usesBookLocalAliasesAcrossGenresAndRejectsQuantifiedListeners() {
+        for (alias in listOf("值班护士", "边关守将", "列车长", "领航员", "执勤警员")) {
+            val role = character("local", "本书人物", aliases = listOf(alias))
+            fun speaker(text: String) = LocalCharacterSpeakerResolver.preview(
+                text, listOf(role), emptyList(), emptySet(),
+            ).rows.single().second.speaker
+            for (prefix in listOf("一位", "另一名", "那边的几位", "这时一名", "那位")) {
+                val subject = prefix + alias
+                assertEquals("local", speaker("${subject}问道：“准备好了吗？”"))
+                assertNull(speaker("他对${subject}说道：“到了。”"))
+                assertNull(speaker("说起$subject，他说道：“到了。”"))
+            }
+        }
+    }
+
+    @Test fun inscriptionsAndInlineEmphasisKeepUnmarkedRepliesIntact() {
+        val references = listOf(
+            "他看见了牌位。\n「高天上圣大慈仁者明光大天尊玄穹高启明仙帝」",
+            "灵位上的“高天上圣大慈仁者明光大天尊玄穹高启明仙帝”已经褪色。",
+            "他看着牌位，心里默念：「高天，上圣，大慈，仁者，明光大天尊，玄穹高」",
+            "他对“以退为进”的说法深信不疑。",
+            "文中将「登高望远之意」单独标出。",
+            "车站的告示牌。\n“本次列车将改由东站台出发”",
+            "她走近那块纪念碑。\n她默读：“江河，星辰，山川，四季”",
+            "他用“供需平衡”概括市场变化。",
+        )
+        for (source in references) assertEquals(source, emptyList<String>(), speakers(source))
+        for (source in listOf("“嗯。”", "“好！”", "“参见仙帝！”", "牌位。\n“别动！”", "“走吧”他说道。", "他对着碑文说道：“参见仙帝！”")) {
+            assertEquals(source, 1, speakers(source).size)
+        }
+        assertEquals(2, speakers("“嗯。”“好！”").size)
+        assertEquals(1, speakers("他望着纪念碑。\n“我以后一定会回来的。”").size)
+        assertEquals(1, speakers("他看着告示牌说：“今天我们一起去听音乐会”").size)
+        assertEquals(1, speakers("他望着纪念碑。\n“我以后一定会回来这里看你”他说道。").size)
     }
 
     @Test fun chapterAttribution() {

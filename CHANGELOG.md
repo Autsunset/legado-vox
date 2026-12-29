@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1
+
+- Match a book's character names and aliases after Chinese classifiers when a speech verb follows directly. Exclude listeners and people mentioned as the topic.
+- Read inscriptions and emphasized terms in narration while keeping short replies in the dialogue. Existing quote numbers stay aligned.
+- Prefer established names and aliases in AI casting. Route generic descriptions and groups to voice pools, and refresh only unedited built-in prompts.
+
 ## 1.5.0
 
 - Switch voices during a preview or tap the active voice again to stop. Discard late responses from earlier previews.

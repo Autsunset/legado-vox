@@ -308,6 +308,14 @@ class CastMemoryMirrorTest {
         assertEquals(memory, CastMemoryMirror.dropThrowawayExtras(memory))
     }
 
+    @Test fun excludesGenericRanksWithoutDroppingNamesOrUniqueTitles() {
+        val names = listOf("各位魂明境长老", "一位魂明境长老", "七位魂明境长老", "魂明境长老", "某些考生", "某位弟子")
+        for (name in names) assertTrue(name, CastMemoryMirror.isThrowawayExtra(name))
+        for (name in listOf("宋师叔", "楠香", "三长老", "张掌柜", "一鸣", "施卢斯的师父")) {
+            assertFalse(name, CastMemoryMirror.isThrowawayExtra(name))
+        }
+    }
+
     @Test
     fun recognisesTheThreeWritingsOfAThrowawayExtra() {
         listOf("新生甲", "工作人员丙", "新生们", "旁边新生").forEach {

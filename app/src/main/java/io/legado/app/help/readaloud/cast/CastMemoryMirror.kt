@@ -7,6 +7,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookCharacterProfile
 import io.legado.app.domain.model.readaloud.BookVoiceBinding
 import io.legado.app.feature.reader.core.cast.CastMarkers
+import io.legado.app.help.readaloud.segment.DialogueCues
 import io.legado.app.utils.GSON
 import kotlinx.coroutines.sync.withLock
 
@@ -414,7 +415,7 @@ object CastMemoryMirror {
     }
 
     /**
-     * 一次性群杂的写法：编号路人（`新生甲`/`工作人员丙`）、复数集体（`…们`）、方位称谓（`旁边XX`）。
+     * 根据数量、等级与职务的组合等结构识别泛称，再检查编号路人和方位称谓。
      *
      * 每一章都换一批编号，给他们留一行没有可延续的信息，只会让这张表每章都长几行，
      * 把有名有姓的角色挤出模型的 1200 字预算。长度限定 2..6：单个天干字与一整句话都不是称谓。
@@ -422,8 +423,8 @@ object CastMemoryMirror {
      */
     fun isThrowawayExtra(name: String): Boolean {
         val trimmed = name.trim()
+        if (DialogueCues.describeSpeaker(trimmed) != null) return true
         if (trimmed.length !in 2..6) return false
-        if (trimmed.endsWith('们')) return true
         if (trimmed.startsWith("旁边") || trimmed.startsWith("其他") || trimmed.startsWith("周围")) {
             return true
         }
@@ -436,15 +437,15 @@ object CastMemoryMirror {
      * 另一条线认它：主名被别人的别名/身份栏原样记着，说明它是某个有名字的人的另一种写法，
      * 那种行留着（合并身份靠的就是它）。
      */
-    fun dropThrowawayExtras(memory: String): String {
+    fun dropThrowawayExtras(memory: String, knownNames: Set<String> = emptySet()): String {
         val rows = memory.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.map { line ->
             val fields = line.split('｜', '|').map { it.trim() }
             Triple(line, fields.first(), fields.getOrElse(1) { "" })
         }.toList()
         // 只有留得下来的那些行才算数：群杂行里提到某个编号，不代表那是有名字的人的另一种写法
-        val keepers = rows.filterNot { isThrowawayExtra(it.second) }
+        val keepers = rows.filter { it.second in knownNames || !isThrowawayExtra(it.second) }
         return rows.filter { (_, name, _) ->
-            !isThrowawayExtra(name) || keepers.any { name in it.third }
+            name in knownNames || !isThrowawayExtra(name) || keepers.any { name in it.third }
         }.joinToString("\n") { it.first }
     }
 

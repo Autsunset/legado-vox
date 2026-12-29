@@ -239,6 +239,12 @@ class AiCastAssignUseCase(
                 previousSpeakers = previousSpeakers,
                 bookMemory = bookMemory,
             )
+            val knownNames = buildSet {
+                payload.characters.forEach {
+                    add(it.name)
+                    addAll(it.aliases)
+                }
+            }
             val parsed = parseResponse(
                 streamChunk(
                     model = preset.model,
@@ -254,11 +260,12 @@ class AiCastAssignUseCase(
                     onStream = onStream,
                 ),
                 pools,
+                knownNames,
             ) ?: error("AI 的回复里读不出 JSON（被截断或换了格式）")
             // 书级记忆滚动更新：AI 返回非空 memory 才覆盖（返回原样也安全）。
             // 一次性群杂（新生甲/工作人员们）在存之前去掉：它们每章换个编号，
             // 留着会让这张表一直长，把有名有姓的角色挤出模型的输出预算。
-            val nextMemory = parsed.memory?.let(CastMemoryMirror::dropThrowawayExtras).orEmpty()
+            val nextMemory = parsed.memory?.let { CastMemoryMirror.dropThrowawayExtras(it, knownNames) }.orEmpty()
             if (nextMemory.isNotBlank()) {
                 AiCastPresetStore.setMemory(book.bookUrl, nextMemory, fromAi = true)
                 bookMemory = nextMemory
@@ -580,13 +587,13 @@ class AiCastAssignUseCase(
      * 结构在但读不出 assignments = 抛错。两者必须区分，否则断网重连后拿到半截回复、
      * 服务商改了输出格式这类问题，界面上一个字的提示都没有。
      */
-    private fun parseResponse(raw: String, pools: List<String>): AiCastPayload.Response? {
+    private fun parseResponse(raw: String, pools: List<String>, knownNames: Set<String>): AiCastPayload.Response? {
         val start = raw.indexOf('{')
         val end = raw.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return runCatching {
             val root = JsonParser.parseString(raw.substring(start, end + 1)).asJsonObject
-            val assignments = parseCastAnswers(requireNotNull(root.getAsJsonArray("assignments")), pools)
+            val assignments = parseCastAnswers(requireNotNull(root.getAsJsonArray("assignments")), pools, knownNames)
             val memoryElement = root.get("memory")
             val memory = memoryElement?.takeIf { it.isJsonPrimitive }?.asString
             AiCastPayload.Response(assignments, memory)
