@@ -44,6 +44,8 @@ import io.legado.app.ui.widget.components.button.series.SmallPlainButton
 import io.legado.app.ui.widget.components.text.AppText
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,13 +58,27 @@ import kotlinx.coroutines.withContext
  */
 @Immutable
 class VoiceAuditionController internal constructor(
-    /** 合成中：这一轮点不动，免得连点叠出好几个播放器。 */
+    /** 合成中，点击可取消。 */
     val busy: Boolean,
     val playing: Boolean,
     /** 音色或试听文本没定下来时为false，调用方据此把按钮置灰。 */
     val enabled: Boolean,
     val toggle: () -> Unit,
 )
+
+/** One active row per voice pool screen. Rows can leave composition independently. */
+class VoiceAuditionGroup {
+    private var active: (() -> Unit)? = null
+
+    fun activate(stop: () -> Unit) {
+        active?.invoke()
+        active = stop
+    }
+
+    fun forget(stop: () -> Unit) {
+        if (active === stop) active = null
+    }
+}
 
 /**
  * 音色试听：用这一条音色合成 [text] 并播放，再点一次停止。
@@ -85,6 +101,7 @@ fun rememberVoiceAuditionController(
      * 正在编辑的这份可能还没启用。
      */
     draft: VoiceEffectPreset? = null,
+    group: VoiceAuditionGroup? = null,
 ): VoiceAuditionController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -94,38 +111,53 @@ fun rememberVoiceAuditionController(
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     val effects = remember { VoiceEffectAudio() }
     val failedText = stringResource(R.string.cast_audition_failed)
-    DisposableEffect(Unit) {
+    var job by remember { mutableStateOf<Job?>(null) }
+    val stop: () -> Unit = remember {
+        {
+            job?.cancel()
+            job = null
+            busy = false
+            playing = false
+            runCatching { player?.stop() }
+            Unit
+        }
+    }
+    DisposableEffect(voiceId, text, effect, draft, group) {
         onDispose {
+            group?.forget(stop)
+            stop()
             runCatching { player?.release() }
+            player = null
             effects.release()
         }
     }
-    val enabled = voiceId.isNotBlank() && text.isNotBlank() && !busy
+    val enabled = voiceId.isNotBlank() && text.isNotBlank()
     return VoiceAuditionController(
         busy = busy,
         playing = playing,
         enabled = enabled,
         toggle = {
-            if (playing) {
-                runCatching { player?.stop() }
-                playing = false
+            if (playing || busy) {
+                stop()
             } else {
-                scope.launch {
+                group?.activate(stop)
+                job = scope.launch {
                     busy = true
-                    val preset = draft ?: withContext(Dispatchers.IO) {
-                        // byName 读的是内存表，先 list() 一次把它灌满
-                        VoiceEffectStore.enabledNames()
-                        VoiceEffectStore.byName(effect)
-                    }
-                    val file = try {
-                        withContext(Dispatchers.IO) { VoiceAudition.synthesize(context, voiceId, text) }
+                    val (preset, file) = try {
+                        withContext(Dispatchers.IO) {
+                            val preset = draft ?: run {
+                                VoiceEffectStore.enabledNames()
+                                VoiceEffectStore.byName(effect)
+                            }
+                            preset to VoiceAudition.synthesize(context, voiceId, text)
+                        }
                     } catch (error: kotlinx.coroutines.CancellationException) {
                         throw error
                     } catch (error: Exception) {
-                        context.toastOnUi(error.localizedMessage ?: failedText)
+                        if (isActive) context.toastOnUi(error.localizedMessage ?: failedText)
                         return@launch
                     } finally {
-                        busy = false
+                        if (isActive) busy = false
                     }
                     if (file == null) {
                         context.toastOnUi(failedText)
@@ -209,12 +241,7 @@ fun VoiceAuditionButton(
                 color = LegadoTheme.colorScheme.onSurfaceVariant,
             )
         }
-        VoiceAuditionIconButton(
-            voiceId = voiceId,
-            text = text,
-            effect = effect,
-            draft = draft,
-        )
+        AuditionIcon(audition, audition.toggle)
     }
 }
 
@@ -231,12 +258,14 @@ fun VoiceAuditionIconButton(
     modifier: Modifier = Modifier,
     effect: String = "",
     draft: VoiceEffectPreset? = null,
+    group: VoiceAuditionGroup? = null,
 ) {
     val audition = rememberVoiceAuditionController(
         voiceId = voiceId,
         text = text,
         effect = effect,
         draft = draft,
+        group = group,
     )
     AuditionIcon(
         audition = audition,
@@ -262,7 +291,6 @@ private fun AuditionIcon(
     SmallPlainButton(
         onClick = onClick,
         modifier = modifier.rotate(if (audition.busy) auditionSpinAngle() else 0f),
-        // 控制器给的 enabled 已经算进了合成中，这里直接透传：合成期间按钮既不可点也变灰
         enabled = audition.enabled,
         selected = audition.playing,
         icon = auditionIconOf(audition),
@@ -280,7 +308,7 @@ private fun auditionIconOf(audition: VoiceAuditionController): ImageVector = whe
 /**
  * 试听三态的描述。[idle] 由调用方给：列表行尾那颗是「播放」，弹层头部那颗是「试听」。
  *
- * 合成中一律念「加载中」：这一刻按钮点不动，念「播放/试听」会被当成点了没反应。
+ * 合成中或播放中均可停止当前试听。
  */
 @Composable
 private fun auditionDescriptionOf(
@@ -288,8 +316,7 @@ private fun auditionDescriptionOf(
     @StringRes idle: Int,
 ): String = stringResource(
     when {
-        audition.busy -> R.string.loading
-        audition.playing -> R.string.cast_bgm_stop
+        audition.busy || audition.playing -> R.string.cast_bgm_stop
         else -> idle
     },
 )

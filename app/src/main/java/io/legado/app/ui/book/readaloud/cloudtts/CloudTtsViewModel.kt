@@ -71,6 +71,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -107,6 +109,8 @@ class CloudTtsViewModel(
     private var savingEngineInFlight = false
     private var savingVoiceInFlight = false
     private var catalogJob: Job? = null
+    private var previewJob: Job? = null
+    private var previewFile: File? = null
     private var catalogGeneration = 0L
 
     init {
@@ -293,6 +297,7 @@ class CloudTtsViewModel(
             is CloudTtsIntent.UpdateVoiceEditor -> _uiState.update { it.copy(voiceEditor = intent.editor) }
             CloudTtsIntent.DismissEngineEditor -> _uiState.update { it.copy(engineEditor = null) }
             CloudTtsIntent.DismissVoiceEditor -> {
+                stopPreview()
                 invalidateCatalogRequest()
                 _uiState.update { it.copy(voiceEditor = null, discoveredVoices = persistentListOf(), remoteSearchQuery = null) }
             }
@@ -304,6 +309,7 @@ class CloudTtsViewModel(
             is CloudTtsIntent.ToggleDiscoveredVoiceSelection -> toggleDiscoveredVoiceSelection(intent.id)
             CloudTtsIntent.TestEngine -> testEngine()
             CloudTtsIntent.Preview -> preview()
+            CloudTtsIntent.StopPreview -> stopPreview()
             is CloudTtsIntent.PreviewVoice -> previewVoice(intent.id, intent.text)
             is CloudTtsIntent.SavePreviewText -> savePreviewText(intent.text)
             CloudTtsIntent.Save -> if (_uiState.value.engineEditor != null) saveEngine() else saveVoice()
@@ -757,6 +763,7 @@ class CloudTtsViewModel(
 
     private fun testEngine() = viewModelScope.launch {
         val engine = buildEngine() ?: return@launch
+        stopPreview()
         _uiState.update { it.copy(testing = true) }
         runCatching {
             val voice = synthesizer.fetchVoices(engine).firstOrNull()
@@ -788,16 +795,27 @@ class CloudTtsViewModel(
         previewWith(voiceEditorOf(voice, engine.title), text)
     }
 
-    private fun previewWith(editor: TtsVoicePresetEditorUi, textOverride: String? = null) =
-        viewModelScope.launch {
+    private fun stopPreview() {
+        if (previewJob == null) return
+        previewJob?.cancel()
+        previewJob = null
+        _effects.tryEmit(CloudTtsEffect.StopPreview)
+        previewFile?.delete()
+        previewFile = null
+        _uiState.update { it.copy(testing = false) }
+    }
+
+    private fun previewWith(editor: TtsVoicePresetEditorUi, textOverride: String? = null) {
         if (editor.voiceId.isBlank()) {
-            return@launch toast(application.getString(R.string.cloud_tts_select_voice_first))
+            return toast(application.getString(R.string.cloud_tts_select_voice_first))
         }
-        _uiState.update { it.copy(testing = true) }
-        val draft = textOverride?.takeIf { it.isNotBlank() }
-        try {
-            runCatching {
-                val file = File(application.cacheDir, "cloud_tts_preview/${editor.engineId.hashCode()}.audio")
+        stopPreview()
+        previewJob = viewModelScope.launch {
+            // Cancelling an older provider may take time. Its cleanup must never touch the new file.
+            val file = File(application.cacheDir, "cloud_tts_preview/${Uuid.random()}.audio")
+            _uiState.update { it.copy(testing = true) }
+            val draft = textOverride?.takeIf { it.isNotBlank() }
+            try {
                 if (editor.engineType == ReadAloudVoice.ENGINE_SYSTEM) {
                     check(systemSynthesizer.synthesize(
                         engine = editor.engineId,
@@ -838,11 +856,17 @@ class CloudTtsViewModel(
                         application.getString(R.string.cloud_tts_no_audio)
                     }
                 }
-                file
-            }.onSuccess { _effects.tryEmit(CloudTtsEffect.PlayPreview(it.absolutePath)) }
-                .onFailure { if (it is CancellationException) throw it else showError(formatError(it)) }
-        } finally {
-            _uiState.update { it.copy(testing = false) }
+                ensureActive()
+                previewFile = file
+                _effects.tryEmit(CloudTtsEffect.PlayPreview(file.absolutePath))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (isActive) showError(formatError(error))
+            } finally {
+                if (previewFile != file) file.delete()
+                if (isActive) _uiState.update { it.copy(testing = false) }
+            }
         }
     }
 

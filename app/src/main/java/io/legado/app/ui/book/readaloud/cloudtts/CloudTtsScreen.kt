@@ -143,7 +143,12 @@ fun CloudTtsScreen(
     }
     val errorTitle = stringResource(R.string.cloud_tts_error)
     val previewPlaybackFailed = stringResource(R.string.cloud_tts_preview_playback_failed)
-    DisposableEffect(player) { onDispose { player.release() } }
+    DisposableEffect(player) {
+        onDispose {
+            onIntent(CloudTtsIntent.StopPreview)
+            player.release()
+        }
+    }
     LaunchedEffect(effects) {
         effects.collectLatest { effect ->
             when (effect) {
@@ -152,6 +157,7 @@ fun CloudTtsScreen(
                     clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(errorTitle, effect.text)))
                     context.toastOnUi(effect.message)
                 }
+                CloudTtsEffect.StopPreview -> player.reset()
                 is CloudTtsEffect.PlayPreview -> runCatching {
                     player.reset()
                     player.setDataSource(effect.path)

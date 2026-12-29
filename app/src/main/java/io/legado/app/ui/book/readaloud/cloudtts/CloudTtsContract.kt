@@ -210,6 +210,7 @@ sealed interface CloudTtsIntent {
     data class ToggleDiscoveredVoiceSelection(val id: String) : CloudTtsIntent
     data object TestEngine : CloudTtsIntent
     data object Preview : CloudTtsIntent
+    data object StopPreview : CloudTtsIntent
     /**
      * 列表行上的试听按钮：不打开编辑弹窗，直接按该音色合成一句。
      * [text] 非空 = 用这句（试听悬浮窗里正在编辑的草稿），否则用已保存的默认文本。
@@ -224,6 +225,7 @@ sealed interface CloudTtsIntent {
 }
 
 sealed interface CloudTtsEffect {
+    data object StopPreview : CloudTtsEffect
     data class ShowToast(val message: String) : CloudTtsEffect
     data class PlayPreview(val path: String) : CloudTtsEffect
     data class CopyText(val text: String, val message: String) : CloudTtsEffect

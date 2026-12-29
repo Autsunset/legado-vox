@@ -45,6 +45,7 @@ import io.legado.app.ui.widget.components.AppFloatingActionButton
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.AppTextField
 import io.legado.app.ui.widget.components.VoiceAuditionIconButton
+import io.legado.app.ui.widget.components.VoiceAuditionGroup
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.modalBottomSheet.OptionCard
 import io.legado.app.ui.widget.components.modalBottomSheet.OptionSheet
@@ -95,6 +96,7 @@ fun VoicePoolScreen(
 ) {
     val context = LocalContext.current
     val auditionText = remember(context) { VoiceAudition.defaultPreviewText(context) }
+    val auditionGroup = remember { VoiceAuditionGroup() }
     val scrollBehavior = GlassTopAppBarDefaults.defaultScrollBehavior()
     val alwaysShowSearch = isMiuixHyperOs4Enabled()
     val haptics = LocalHapticFeedback.current
@@ -211,6 +213,7 @@ fun VoicePoolScreen(
                     VoiceAuditionIconButton(
                         voiceId = member.voiceId,
                         text = auditionText,
+                        group = auditionGroup,
                     )
                 },
             )
