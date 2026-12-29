@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- Switch voices during a preview or tap the active voice again to stop. Discard late responses from earlier previews.
+- Assign a passerby or a crowd to a voice pool directly from the reader. AI casting can use the same pools and keeps manual assignments when results arrive.
+- Distinguish quoted terms and sound effects from dialogue. Improve speaker matching for interrupted sentences, extended monologues, inner thoughts and distinctive voice cues.
+- Keep MiMo clones closer to their reference recordings by using explicit style settings and ignoring emotion cues from neighboring paragraphs.
+
 ## 1.4.0
 
 - Resolve speakers from nearby narration across paragraphs, distinguish listeners from speakers and limit two-person alternation to two inferred turns.
