@@ -12,6 +12,9 @@ import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Headers
@@ -76,11 +79,19 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
         channel: String,
         expectsPreRelease: Boolean
     ): ManifestRelease? {
-        for (address in endpoint.manifestUrls(repoPath, channel)) {
-            val release = fetchManifest(address, expectsPreRelease) ?: continue
-            return ManifestRelease(release, address.startsWith(UPDATE_MIRROR_PREFIX))
+        return coroutineScope {
+            endpoint.manifestUrls(repoPath, channel).map { address ->
+                async {
+                    val start = System.nanoTime()
+                    val release = fetchManifest(address, expectsPreRelease) ?: return@async null
+                    val result = ManifestRelease(release, address.startsWith(UPDATE_MIRROR_PREFIX))
+                    result to (System.nanoTime() - start)
+                }
+            }.awaitAll().filterNotNull()
+                // 镜像可能尚未同步，同一版清单才按响应速度选源。
+                .sortedBy { it.second }
+                .maxByOrNull { it.first.release.createdAt.orEmpty() }?.first
         }
-        return null
     }
 
     private suspend fun fetchManifest(address: String, expectsPreRelease: Boolean): GithubRelease? {

@@ -3,7 +3,7 @@ package io.legado.app.help.update
 /**
  * 更新清单与安装包的获取渠道。
  *
- * - [AUTO]：先直连 GitHub，失败后换国内镜像；下载沿用命中的那条链路。
+ * - [AUTO]：并发请求并优先选择最新清单中响应最快的源；下载沿用命中的那条链路。
  * - [GITHUB]：只走 GitHub，请求不经过任何第三方。
  * - [MIRROR]：只走国内镜像，完全不回连 github.com，也不回落 GitHub API。
  */
@@ -12,7 +12,7 @@ internal enum class AppUpdateEndpoint(val value: String) {
     GITHUB("github"),
     MIRROR("mirror");
 
-    /** 按尝试顺序返回清单地址；顺序即优先级。 */
+    /** 返回选定模式下的候选清单地址。 */
     fun manifestUrls(repoPath: String, channel: String): List<String> {
         val github = githubManifestUrl(repoPath, channel)
         return when (this) {
